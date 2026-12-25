@@ -111,7 +111,11 @@ export async function poll(config: WatchConfig, cursor: EventCursor, signal: Abo
 		maxEvents: config.maxEvents,
 		hold: config.hold,
 	};
-	const asked = AbortSignal.timeout(Math.max(1, config.timeoutSeconds) * 1000);
+	// AbortSignal.timeout THROWS a RangeError for a delay outside its own bounds, and that throw
+	// would happen HERE, outside the try below, ending this watch rather than being reported as a
+	// dead line (a reader's finding, 2026-12-25). The clamp in src/config.ts is what keeps it in
+	// bounds; there is no second line of defence and this comment is not one.
+	const asked = AbortSignal.timeout(Math.max(1, Math.min(config.timeoutSeconds, 3600)) * 1000);
 	const startedAt = Date.now();
 	let response: Response;
 	try {
@@ -124,12 +128,6 @@ export async function poll(config: WatchConfig, cursor: EventCursor, signal: Abo
 	} catch (error) {
 		if (signal.aborted) return { kind: "dead", why: "the session closed" };
 		const why = error instanceof Error ? error.message : String(error);
-		// AbortSignal.timeout throws a RangeError for a delay outside its own bounds, and that throw
-		// would land here rather than crash the whole watch (a reader's finding, 2026-12-25); the
-		// clamp in src/config.ts is the first line of defence and this the second.
-		if (error instanceof RangeError) {
-			return { kind: "dead", why: `the timeout of ${config.timeoutSeconds}s is not one this host accepts` };
-		}
 		return { kind: "dead", why: asked.aborted ? `no answer in ${config.timeoutSeconds}s (the line is dead)` : why };
 	}
 	if (TRANSIENT.has(response.status)) {

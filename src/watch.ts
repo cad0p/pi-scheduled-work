@@ -168,8 +168,11 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 		// it. A held answer came back at the end of its hold, so nothing is added there either.
 		const advanced = answer.cursor !== null && answer.cursor !== sent;
 		const spent = answer.elapsedMs >= pacedMs * 0.9;
-		if (!advanced || (fresh.length === 0 && !spent)) {
-			const rest = spent ? (advanced ? 0 : pacedMs / 1000) : (pacedMs - answer.elapsedMs) / 1000;
+		if (!advanced || !spent) {
+			// A HOLD ALREADY SPENT IS NOT WAITED AGAIN (a second reader's finding, 2026-12-25: the
+			// first cut of this line added a whole period on top of a door that had held its question
+			// and named no cursor - the very delay this pace exists to avoid, on one path).
+			const rest = spent ? 0 : (pacedMs - answer.elapsedMs) / 1000;
 			if (rest > 0) await pause(rest, signal);
 		}
 	}

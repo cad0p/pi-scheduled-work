@@ -123,9 +123,16 @@ npm install
 npm run typecheck
 ```
 
-To try it without installing anything: start a session with its own agent directory and put the
-configuration in it — `PI_CODING_AGENT_DIR=/some/empty/dir pi /some/empty/dir/scheduled-work.json`
-is what it reads.
+To try it without installing anything: start a session with an agent directory of its own and put
+the configuration in it, as `scheduled-work.json` beside pi's other files. The session then reads
+that file and nothing of yours:
+
+```sh
+mkdir -p /tmp/pitest/extensions
+ln -s "$PWD" /tmp/pitest/extensions/pi-scheduled-work
+$EDITOR /tmp/pitest/scheduled-work.json
+PI_CODING_AGENT_DIR=/tmp/pitest pi
+```
 
 ## License
 
