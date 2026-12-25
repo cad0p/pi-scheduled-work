@@ -37,6 +37,8 @@ export interface Refused {
 export interface Dead {
 	kind: "dead";
 	why: string;
+	/** True when a credential was missing or refused: worth one notice, and worth retrying. */
+	credential?: boolean;
 }
 
 export type Answer = Answered | Refused | Dead;
@@ -79,13 +81,25 @@ function oneEvent(raw: unknown): EventOccurrence | undefined {
 	};
 }
 
+/** Answers that say nothing about whether this address holds questions. */
+const TRANSIENT = new Set([401, 403, 408, 425, 429]);
+
 function count(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
 export async function poll(config: WatchConfig, cursor: EventCursor, signal: AbortSignal): Promise<Answer> {
 	const headers: Record<string, string> = { "content-type": "application/json" };
-	for (const [name, value] of Object.entries(config.server.headers)) headers[name] = resolve(value);
+	for (const [name, value] of Object.entries(config.server.headers)) {
+		const sent = resolve(value);
+		if (sent === "" && (value.startsWith("file:") || value.startsWith("env:"))) {
+			// A SECRET THAT COULD NOT BE READ IS NOT AN EMPTY HEADER: it is a line that may come back
+			// by itself (the file written later, the variable set later), so this is a dead poll and
+			// not a refused one - and it says so once, in its own words.
+			return { kind: "dead", why: `the secret ${value} could not be read`, credential: true };
+		}
+		headers[name] = sent;
+	}
 	const body: PollEventsParams & Record<string, unknown> = {
 		...config.server.body,
 		name: config.trigger.event,
@@ -110,7 +124,25 @@ export async function poll(config: WatchConfig, cursor: EventCursor, signal: Abo
 	} catch (error) {
 		if (signal.aborted) return { kind: "dead", why: "the session closed" };
 		const why = error instanceof Error ? error.message : String(error);
+		// AbortSignal.timeout throws a RangeError for a delay outside its own bounds, and that throw
+		// would land here rather than crash the whole watch (a reader's finding, 2026-12-25); the
+		// clamp in src/config.ts is the first line of defence and this the second.
+		if (error instanceof RangeError) {
+			return { kind: "dead", why: `the timeout of ${config.timeoutSeconds}s is not one this host accepts` };
+		}
 		return { kind: "dead", why: asked.aborted ? `no answer in ${config.timeoutSeconds}s (the line is dead)` : why };
+	}
+	if (TRANSIENT.has(response.status)) {
+		// A 408, a 425, a 429 or a refused credential says nothing about whether this address holds
+		// questions: it is a line having a bad moment, or a secret that has been rotated. Treating
+		// those as "no events door here" would end the watch for the session (a reader's finding,
+		// 2026-12-25: the listener died with "does not hold this question" and never retried).
+		await response.body?.cancel();
+		return {
+			kind: "dead",
+			why: `the server answered ${response.status}`,
+			credential: response.status === 401 || response.status === 403,
+		};
 	}
 	if (response.status >= 400 && response.status < 500) {
 		await response.body?.cancel();

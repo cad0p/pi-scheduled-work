@@ -62,6 +62,9 @@ export interface WatchConfigResult {
 }
 
 const CONFIG_FILE = "scheduled-work.json";
+/** AbortSignal.timeout accepts no more than 2^31-1 ms; an hour is far past any real hold. */
+const MAX_TIMEOUT_SECONDS = 3600;
+
 const DEFAULTS = {
 	hold: 20,
 	repeatAfterMinutes: 5,
@@ -109,11 +112,18 @@ function readServers(raw: unknown, warnings: string[]): Map<string, Server> {
 			continue;
 		}
 		const headers: Record<string, string> = {};
-		if (isRecord(value.headers)) {
+		if (value.headers !== undefined && !isRecord(value.headers)) {
+			warnings.push(`servers.${name}: "headers" must be an object of name -> value, so none is sent.`);
+		} else if (isRecord(value.headers)) {
 			for (const [header, sent] of Object.entries(value.headers)) {
 				if (typeof sent === "string") headers[header] = sent;
 				else warnings.push(`servers.${name}: the header ${header} is not a string, so it is left out.`);
 			}
+		}
+		// A FIELD THIS FILE CANNOT READ IS SAID AND DROPPED, never silently ignored (this file's own
+		// rule; a reader found two of them doing it on 2026-12-25).
+		if (value.body !== undefined && !isRecord(value.body)) {
+			warnings.push(`servers.${name}: "body" must be an object, so nothing extra is sent.`);
 		}
 		servers.set(name, { url, headers, body: isRecord(value.body) ? (value.body as Record<string, unknown>) : {} });
 	}
@@ -154,12 +164,16 @@ function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warn
 		name,
 		say: text(entry.say, `Something happened in {name}.`),
 		hold,
-		// A DEAD LINE IS NOTICED INSIDE THE HOLD PLUS A FEW SECONDS, and the few seconds are here:
-		// a question a server never answers is what a dropped connection looks like.
-		timeoutSeconds: number(entry.timeoutSeconds, hold + 5),
+		// A DEAD LINE IS NOTICED INSIDE THE HOLD PLUS A FEW SECONDS, and the few seconds are here: a
+		// question a server never answers is what a dropped connection looks like. The ceiling is an
+		// hour because AbortSignal.timeout refuses a delay it cannot represent, and a number that
+		// large in a config file is a typo rather than a wish (a reader's finding, 2026-12-25).
+		timeoutSeconds: Math.min(number(entry.timeoutSeconds, hold + 5), MAX_TIMEOUT_SECONDS),
 		repeatAfterMinutes: number(entry.repeatAfterMinutes, DEFAULTS.repeatAfterMinutes),
 		maxAgeMs: number(entry.maxAgeMs, DEFAULTS.maxAgeMs),
-		maxEvents: number(entry.maxEvents, DEFAULTS.maxEvents),
+		// The events extension's own poll says maxEvents is at least 1; a 0 here would ask for
+		// nothing and be answered with nothing for ever.
+		maxEvents: Math.max(1, number(entry.maxEvents, DEFAULTS.maxEvents)),
 	};
 }
 

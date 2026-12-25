@@ -59,6 +59,7 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 	// so a line written while pi was closed is still heard when it opens.
 	let cursor: EventCursor = null;
 	const windowMs = Math.max(1, config.repeatAfterMinutes * 60) * 1000;
+	const pacedMs = Math.max(1, config.hold) * 1000;
 	const line = config.say.replaceAll("{name}", config.name);
 	const seen = new Set<string>();
 	const remembered: string[] = [];
@@ -66,27 +67,38 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 	let nudged = false;     // whether the line we said has already had its one repeat
 	let failures = 0;
 	let truncated = false;
+	let refused = false;    // a credential refusal is said once, not once per try
 
 	while (!signal.aborted) {
+		const sent = cursor;
 		const answer = await poll(config, cursor, signal);
 		if (signal.aborted) return;
 
 		if (answer.kind === "refused") {
 			// THIS SERVER ANSWERS NO events/poll: an older feed, or an address that is not a door. It
 			// stays quiet - no retry, no wake - and says so once, so a person knows why nothing
-			// happens instead of finding out days later.
+			// happens instead of finding out days later. Only an answer that says the DOOR does not
+			// exist stops a watch: a refusal of the CREDENTIAL is "dead" (src/source.ts), because a
+			// rotated or unreadable secret is a thing that comes back by itself.
 			hooks.notice(`${config.name}: ${answer.why}. Nothing is being listened to.`);
 			return;
 		}
 		if (answer.kind === "dead") {
-			// A DEAD LINE IS THE NORMAL CASE on a phone hotspot. The cursor is NOT moved: a drop
-			// makes a line late and never lost.
+			// A DEAD LINE IS THE NORMAL CASE on a phone hotspot: a drop, a timeout, a 5xx, a secret
+			// that could not be read, or a credential the server refused. The cursor is NOT moved: a
+			// drop makes a line late and never lost. Said once, so a person can see WHY nothing
+			// arrives, without a line every fifteen seconds.
+			if (answer.credential && !refused) {
+				hooks.notice(`${config.name}: ${answer.why}. Asking again every fifteen seconds.`);
+				refused = true;
+			}
 			const wait = RETRY_SECONDS[Math.min(failures, RETRY_SECONDS.length - 1)] ?? 15;
 			failures += 1;
 			await pause(wait, signal);
 			continue;
 		}
 		failures = 0;
+		refused = false;
 		if (answer.truncated && !truncated) {
 			hooks.notice(`${config.name}: the server says some events were skipped (truncated), so something may not have been said.`);
 			truncated = true;
@@ -106,11 +118,15 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 
 		const now = Date.now();
 		if (fresh.length > 0) {
+			// ONE LINE FOR THE WHOLE BATCH, and the ids go with it. THIS CALL CANNOT TELL WHETHER THE
+			// CHAT TOOK IT: pi's sendMessage returns void and reports a delivery failure to its own
+			// error channel rather than throwing (agent-session.js, tried by a reader 2026-12-25), so
+			// a lost delivery is invisible here. What covers that is THE ONE REPEAT below: nothing
+			// newer follows for a whole window, so the same line is said once more, and that repeat
+			// is the retry. A host that DOES throw is still handled, and the cursor then stays put.
 			try {
 				hooks.wake(line, { events: fresh, event: config.trigger.event, truncated: answer.truncated });
 			} catch {
-				// THE WAKE DID NOT REACH THE SESSION: leave the cursor where it is, so the same events
-				// are asked about again - the one case where "say it again" is the whole fix.
 				for (const id of fresh) {
 					seen.delete(id);
 					const at = remembered.indexOf(id);
@@ -123,8 +139,9 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 			nudged = false;
 		} else if (toldAt > 0 && !nudged && now - toldAt >= windowMs) {
 			// NOTHING NEWER HAS FOLLOWED IN A WHOLE WINDOW: say the same line once more, then never
-			// again for it. This is the one sense in which an open session can know that what it
-			// said was not acted on.
+			// again for it. This is the one sense in which an open session can know that what it said
+			// was not acted on - and, since a delivery failure is invisible (above), it is also the
+			// only retry there is.
 			try {
 				hooks.wake(line, { repeat: true, event: config.trigger.event });
 				nudged = true;
@@ -138,21 +155,22 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 		if (answer.hasMore) continue;
 
 		// THE SERVER'S OWN PACE, IF IT NAMED ONE (it says "come back shortly" when it is at its own
-		// capacity, and "much later" when it cannot answer yet at all). Otherwise the hold it was
-		// asked for is the pace: a server that answered at once without anything has not held the
-		// question, and asking again immediately would be this caller's flood, not the server's.
+		// capacity, and "much later" when it cannot answer about this yet).
 		const next = answer.nextPollMs ?? 0;
 		if (next > 0) {
 			await pause(next / 1000, signal);
 			continue;
 		}
-		// AN ANSWER THAT BROUGHT EVENTS IS NOT A HELD QUESTION: it came back at once, the cursor has
-		// moved, and the NEXT question is the one the door will hold. Waiting here as though the hold
-		// had been spent is what makes a line written a second after another late by a whole hold -
-		// measured 13 s and 18 s on 2026-12-25 before this line existed.
-		if (answer.events.length > 0) continue;
-		const rest = config.hold * 1000 - answer.elapsedMs;
-		if (rest > 0) await pause(rest / 1000, signal);
-		if (cursor === null) await pause(DEAD_CURSOR_SECONDS, signal);
+		// AND A PACE OF OUR OWN WHENEVER THE PLACE DID NOT MOVE. This is not the case of a door that
+		// held the question; it is the case of one that answered at once - with nothing, or with
+		// events whose cursor is null or unchanged (src/source.ts tolerates both). Asking again at
+		// once would be a full-rate loop against the door, and no line would arrive any sooner for
+		// it. A held answer came back at the end of its hold, so nothing is added there either.
+		const advanced = answer.cursor !== null && answer.cursor !== sent;
+		const spent = answer.elapsedMs >= pacedMs * 0.9;
+		if (!advanced || (fresh.length === 0 && !spent)) {
+			const rest = spent ? (advanced ? 0 : pacedMs / 1000) : (pacedMs - answer.elapsedMs) / 1000;
+			if (rest > 0) await pause(rest, signal);
+		}
 	}
 }
