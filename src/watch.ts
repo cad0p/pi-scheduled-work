@@ -168,10 +168,16 @@ export async function watch(config: WatchConfig, hooks: WatchHooks, signal: Abor
 		// it. A held answer came back at the end of its hold, so nothing is added there either.
 		const advanced = answer.cursor !== null && answer.cursor !== sent;
 		const spent = answer.elapsedMs >= pacedMs * 0.9;
-		if (!advanced || !spent) {
-			// A HOLD ALREADY SPENT IS NOT WAITED AGAIN (a second reader's finding, 2026-12-25: the
-			// first cut of this line added a whole period on top of a door that had held its question
-			// and named no cursor - the very delay this pace exists to avoid, on one path).
+		// WHEN A PACE IS NEEDED AT ALL, AND THE SECOND HALF IS THE WHOLE POINT: a door that answered
+		// AT ONCE WITH EVENTS and moved its cursor is the normal news path - asking again at once is
+		// what makes the NEXT line arrive in a fifth of a second, and the door holds the next question
+		// by itself. A pace there would put a whole hold in front of every second line (a reader's
+		// finding on the third cut of this line, 2026-12-25: it is the 13 s/18 s delay this commit
+		// came from, back on the path that produced the measured 0.23 s).
+		const needsPace = !advanced || fresh.length === 0;
+		if (needsPace) {
+			// A HOLD ALREADY SPENT IS NOT WAITED AGAIN (the same reader's finding: an earlier cut
+			// added a whole period on top of a door that had held its question and named no cursor).
 			const rest = spent ? 0 : (pacedMs - answer.elapsedMs) / 1000;
 			if (rest > 0) await pause(rest, signal);
 		}
