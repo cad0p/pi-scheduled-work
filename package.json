@@ -1,0 +1,50 @@
+{
+  "name": "@cad0p/pi-scheduled-work",
+  "version": "0.0.1-20261225.0",
+  "description": "Start a pi agent because something happened, or (in time) on a clock",
+  "author": "Pier Carlo Cadoppi",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cad0p/pi-scheduled-work.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "pi-package",
+    "extension",
+    "pi",
+    "schedule",
+    "event",
+    "watch",
+    "listener",
+    "wake"
+  ],
+  "files": [
+    "src/**/*.ts",
+    "examples/**/*.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.11.0"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.11.0",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
