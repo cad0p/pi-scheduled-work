@@ -1,0 +1,21 @@
+{
+  "servers": {
+    "somewhere": {
+      "url": "https://example.invalid/where/the/door/answers/events",
+      "headers": {
+        "x-some-token": "file:~/.config/some-tool/token"
+      }
+    }
+  },
+  "triggers": [
+    {
+      "type": "event",
+      "server": "somewhere",
+      "event": "somewhere.line",
+      "name": "Somewhere",
+      "say": "Someone wrote in {name}, run the tool that reads it",
+      "hold": 20,
+      "repeatAfterMinutes": 5
+    }
+  ]
+}
