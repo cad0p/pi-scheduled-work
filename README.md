@@ -1,17 +1,68 @@
 # pi-scheduled-work
 
-Start a pi agent because **something happened** — and, in time, because **it is time**.
+Start a pi agent **at a time**, **on a timer**, or because **something happened**. Two halves:
 
-This release is the package's first piece, **the listener**: an open session holds one question at a
-source that can say "there is news, now", and when the answer is yes it puts one line in the chat.
-That line starts an idle agent and reaches a working one after its current tool call, so the thing
-that happened is acted on in seconds instead of at the agent's next look.
+- **[Schedules](#schedules)**: the agent makes one with a tool. It is kept on disk and comes when pi
+  is closed too: the chat is opened for it.
+- **[The listener](#the-listener)**: an open session holds one question at a source that can say
+  "there is news, now", and gets one line in the chat when the answer is yes.
 
-Nothing is scheduled yet. The repo is the home of the rest of it — a clock, a wake for a session
-that is closed (systemd user timers), and a screen — and this first piece is written to leave them
-room rather than to stand in for them (see [What is not here yet](#what-is-not-here-yet)).
+Both work in a main session only, never in a subagent.
 
-## What it does, in one paragraph
+## Schedules
+
+Say it in the chat: "every weekday at 8, look at the new issues", "when that pull request is merged,
+delete the branch". The agent has three tools:
+
+| tool | what it does |
+|---|---|
+| `schedule` | a `name`, the `prompt` the agent gets then, and exactly one of the four below |
+| `list_schedules` | when each comes next, how often it ran, what went wrong. This chat's, or with `all` every chat's |
+| `cancel_schedule` | takes one away by its id, from any chat |
+
+| when | example | |
+|---|---|---|
+| `at` | `2027-01-05T08:00:00+01:00` | once. The zone has to be there |
+| `every` | `15m`, `13h`, `1d` | counted from the moment it is made. `1d` is 24 hours, so for a time of day use `cron` |
+| `cron` | `0 8 * * 1-5` | five fields, in the computer's time zone, also when the clock changes |
+| `event` | `{"name": "github.pull_request.closed", "repo": "owner/name", "number": 12}` | once, within about a minute |
+
+The events are `github.pull_request.closed` (says whether it was merged), `github.checks.completed`
+(a pull request's checks) and `github.workflow_run.completed` (`number` is the run's id). They are
+asked for with `gh`, as whoever is signed in there. What the chat gets never has words that somebody
+else wrote in it, no title and no check's name, because it starts an agent.
+
+`/scheduled` shows every chat's schedules and cancels one. The footer says how many this chat has and
+when the next one comes.
+
+### What happens when it is time
+
+- **The chat is open:** the prompt goes into it. It starts an idle agent and reaches a working one
+  after its current tool call. When two pis have the chat open, the one opened last takes it.
+- **The chat is closed:** it is opened with nobody there, in a [zmx](https://zmx.sh) session named
+  `pi-<session id>`, so you can look in with `zmx attach`. It closes when the agent is done, nothing
+  runs in the background and nobody is attached. Without zmx it works the same, but you can't look in.
+- **The computer was off:** it comes once, late, and says how late and how many runs passed.
+
+### Where it lives
+
+In `<agent dir>/scheduled-work/`, a few small files per schedule. One systemd user timer,
+`pi-scheduled-work.timer`, looks at all of them each minute. It is there only while something is
+scheduled: the last schedule takes it away.
+
+### What it can't do
+
+- The timer runs while you are logged in. For a server: `loginctl enable-linger`.
+- An opened chat has pi's own sign-ins, but not a key that is only in your shell's environment.
+- Without systemd (a Mac), schedules come only while a pi is open.
+- After three openings that didn't work, the list says why, and the run comes when you open the chat.
+- An event nobody could look at for six hours ends, and the chat is told.
+- Before you remove the package, cancel what is scheduled. If you didn't:
+  `systemctl --user disable --now pi-scheduled-work.timer`.
+
+## The listener
+
+### What it does, in one paragraph
 
 The configuration names **servers** (where a source is, and how to authenticate to it) and
 **triggers** (what starts an agent). A trigger of type `event` names a server and an event type. On
@@ -23,11 +74,11 @@ names. A drop makes a line late and never lost (the places asked about only move
 failure never moves one); the pause after a failure grows 1, 2, 3, 5, 8, 13, 15 seconds. If nothing
 newer follows for `repeatAfterMinutes`, the same line is said once more and never a third time.
 
-## Configuration
+### Configuration
 
 `<agent dir>/scheduled-work.json` — the same directory pi-background-work keeps its own
 `background-work.json` in (`PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`). No file, no
-listener: installing the package changes nothing at all until something is named.
+listener.
 
 ```json
 {
@@ -55,7 +106,7 @@ listener: installing the package changes nothing at all until something is named
 | field | default | what it is |
 |---|---|---|
 | `servers` | — | name → `{url, headers, body}`. A header's value may be `file:<path>` or `env:<NAME>`, so a secret never has to be in this file |
-| `triggers[].type` | — | `"event"` today. `at`, `every` and `cron` are declared and refused with one line each |
+| `triggers[].type` | — | `"event"`. `at`, `every` and `cron` are refused with one line each: those are made in the chat, see [Schedules](#schedules) |
 | `triggers[].server` | — | the name of an entry under `servers` |
 | `triggers[].event` | — | the event type to subscribe to |
 | `triggers[].args` | `{}` | subscription arguments, if the event type takes any |
@@ -71,7 +122,7 @@ A config that is wrong says why, once, and does nothing else: every failure is a
 rest of the file and never a throw, because a listener a typo can crash would take the session's
 start with it.
 
-## The event shape, and the protocol
+### The event shape, and the protocol
 
 The shape is the **MCP Events extension's**, copied field for field into `src/events.ts`
 (`{eventId, name, timestamp, data}` per occurrence; a result with `cursor`, `truncated`,
@@ -107,14 +158,10 @@ only place it moves — whatever the wake names reads what it reads, by its own 
 
 ## What is not here yet
 
-- **A clock.** `Agent(schedule: …)` lives in pi-subagents today; it moves here, and the list, the
-  times and the missed-run rule (one run, told how many were missed) move with it.
-- **A wake for a closed session.** A systemd user timer, and each piece of work then delivers its own
-  overdue items when the session opens.
-- **A screen.** The list, with pause, run-now and delete. In Pi Roam that list belongs to the server,
-  with one timer for all of it, not to each chat.
-- **A second adapter.** GitHub's CI runs and pull requests are a `servers` entry and an event name,
-  plus whatever turns GitHub's records into events; nothing in the listener changes for them.
+- **pi-subagents' own schedules.** `Agent(schedule: …)` starts a subagent and works only while pi is
+  open. It is to use this clock.
+- **Pi Roam.** It has a clock and a list of its own; waiting for an event is to come there.
+- **Other sources.** The three events are GitHub's.
 
 ## Development
 

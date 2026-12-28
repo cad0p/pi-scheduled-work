@@ -8,10 +8,9 @@
  *     { "type": "every", "every": "15m" }
  *     { "type": "cron",  "cron": "0 9 * * 1", "timezone": "Europe/Dublin" }
  *
- * THIS RELEASE IMPLEMENTS "event" ONLY, and the other three are declared here so that the shape is
- * settled before they are built (they belong to this package: the list, the times, the missed-run
- * rule and the wake for a closed session). A trigger this release cannot run says so once and does
- * nothing else — it never guesses.
+ * IN THE CONFIGURATION ONLY "event" RUNS. The other three belong to a chat, so they are made there
+ * with the schedule tool (schedules.ts, clock.mjs); written in the configuration, they say so once
+ * and do nothing else.
  *
  * `server` names an entry in the same configuration's `servers`: that is where a source's address
  * and its way of authenticating live, so a trigger says WHAT to listen to and a server says WHERE.
@@ -31,7 +30,7 @@ export interface EventTrigger {
 	args?: { [key: string]: unknown };
 }
 
-/** Declared, not built: what a clock looks like here. */
+/** Declared, and refused in the configuration: what a clock looks like here. */
 export interface AtTrigger {
 	type: "at";
 	at: string;
