@@ -265,6 +265,15 @@ export function takeDue(store, sessionId, now) {
 	return taken;
 }
 
+/** How long ago a file got its name. @param {string} path */
+function age(path) {
+	try {
+		return Date.now() - statSync(path).ctimeMs;
+	} catch {
+		return 0;
+	}
+}
+
 // ---- the tick --------------------------------------------------------------------------------
 
 /** One tick at a time, whoever runs it. @param {string} store @param {() => Promise<void>} work */
@@ -304,8 +313,9 @@ export async function tick(store, { now = Date.now, open } = {}) {
 			const [, id, taken] = /^([0-9a-f]{8})\.(?:state|due|taken\.(\d+))$/.exec(name) ?? [];
 			if (id === undefined) continue;
 			if (!known.has(id)) rmSync(join(store, name), { force: true });
-			// Taken by a pi that ended before it was said.
-			else if (taken !== undefined && !isAlive(Number(taken))) renameSync(join(store, name), join(store, `${id}.due`));
+			// Taken by a pi that ended before it was said. Saying it takes no time, so an old one is that too: its number can
+			// be another process's by now.
+			else if (taken !== undefined && (!isAlive(Number(taken)) || age(join(store, name)) > MINUTE)) renameSync(join(store, name), join(store, `${id}.due`));
 		}
 		await Promise.all(jobs.map((job) => one(store, job, now, open)));
 	});
@@ -333,7 +343,8 @@ async function one(store, job, now, open) {
 		delete state.openedAt;
 		if (due.last !== true) delete state.error;
 	}
-	if (open !== undefined && existsSync(join(store, `${job.id}.due`)) && newestLive(store, job.sessionId) === undefined) {
+	const there = existsSync(join(store, `${job.id}.json`));
+	if (open !== undefined && there && existsSync(join(store, `${job.id}.due`)) && newestLive(store, job.sessionId) === undefined) {
 		if ((state.opens ?? 0) >= OPEN_TRIES) state.error = `the chat was opened ${OPEN_TRIES} times and didn't take it. It comes when you open the chat`;
 		else if (state.openedAt === undefined || now() - state.openedAt >= OPEN_AGAIN_MS) {
 			state.opens = (state.opens ?? 0) + 1;
@@ -473,5 +484,6 @@ export async function setTimer(agentDir) {
 	}
 	if (changed) await run("systemctl", ["--user", "daemon-reload"]);
 	await run("systemctl", ["--user", "enable", "--now", `${unit}.timer`]);
-	return "timer";
+	// The last schedule went in the meantime.
+	return wanted() ? "timer" : setTimer(agentDir);
 }

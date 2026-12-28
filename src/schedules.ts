@@ -18,6 +18,8 @@ const TICK_MS = 60_000;
 const QUIET_MS = 10_000;
 /** The same before its agent ran at all: a slow start isn't quiet. */
 const NEVER_RAN_MS = 120_000;
+/** And at work, but without a word or a tool call for this long. */
+const STUCK_MS = 6 * 60 * 60_000;
 
 const clock = (at: number, zone?: string) => new Date(at).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: zone, timeZoneName: "short" });
 
@@ -52,18 +54,39 @@ function row(store: string, job: Job, here: string) {
 
 const text = (what: unknown) => ({ content: [{ type: "text" as const, text: typeof what === "string" ? what : JSON.stringify(what, null, 1) }], details: undefined });
 
-/** Whether somebody looks at this terminal: always, unless zmx says that nobody is attached. */
+/** Whether somebody looks at this terminal; undefined when zmx can't say. */
 const watched = () =>
-	new Promise<boolean>((done) => {
+	new Promise<boolean | undefined>((done) => {
 		const mine = process.env.ZMX_SESSION;
 		if (mine === undefined || onPath("zmx") === undefined) return done(false);
 		execFile("zmx", ["list"], { timeout: 5000, encoding: "utf8" }, (error, out) => {
 			const line = out?.split("\n").find((one) => one.includes(`name=${mine}\t`));
-			done(error !== null || line === undefined || !/\bclients=0\b/.test(line));
+			done(error !== null || line === undefined ? undefined : !/\bclients=0\b/.test(line));
 		});
 	});
 
+/**
+ * What this process knows of itself, over a reload and for the helpers' sessions in it. `opened`: the clock opened it.
+ * The mark is taken out of the environment, or a pi that this chat's agent starts would end itself too.
+ */
+const self = ((globalThis as { [key: symbol]: unknown })[Symbol.for("pi-scheduled-work")] ??= { opened: process.env.PI_SCHEDULED_WORK_OPENED === "1", started: false }) as { opened: boolean; started: boolean };
+delete process.env.PI_SCHEDULED_WORK_OPENED;
+
+/** zmx needs somebody attached to start a session. That one, which nobody looks at, goes with this. */
+const letGo = () => void (process.env.ZMX_SESSION !== undefined && execFile("zmx", ["detach"], { timeout: 5000 }, () => undefined));
+
+/** A chat the clock opened that never began, such as one where another extension asks something first, ends too. */
+function endWhenStuck() {
+	setTimeout(() => void (self.started || letGo()), NEVER_RAN_MS / 2).unref();
+	setTimeout(async () => {
+		if (self.started) return;
+		if ((await watched()) === true) endWhenStuck();
+		else process.exit(1);
+	}, NEVER_RAN_MS).unref();
+}
+
 export function schedules(pi: ExtensionAPI) {
+	if (self.opened && !self.started) endWhenStuck();
 	const agentDir = agentDirectory();
 	const store = storeOf(agentDir);
 	let stop: (() => void) | undefined;
@@ -185,15 +208,16 @@ export function schedules(pi: ExtensionAPI) {
 		const started = Date.now();
 		let ran = false;
 		let quietSince: number | undefined;
-		let letGo = false;
-		const off = pi.on("agent_start", () => void (ran = true));
+		let first = true;
+		let unsure = 0;
+		let lastSign = Date.now();
+		const sign = () => void (lastSign = Date.now());
+		const offs = [pi.on("agent_start", () => void (ran = true)), pi.on("message_update", sign), pi.on("message_end", sign), pi.on("tool_execution_start", sign), pi.on("tool_execution_update", sign), pi.on("tool_execution_end", sign)];
 		const timer = setInterval(async () => {
 			const sessionId = ctx.sessionManager.getSessionId();
-			// zmx needs somebody attached to start a session. That one, which nobody looks at, goes now.
-			if (!letGo) {
-				letGo = true;
-				if (process.env.ZMX_SESSION !== undefined) execFile("zmx", ["detach"], { timeout: 5000 }, () => undefined);
-				return;
+			if (first) {
+				first = false;
+				return letGo();
 			}
 			let busy = !ctx.isIdle() || ctx.hasPendingMessages() || jobsIn(store).some((job) => job.sessionId === sessionId && isDue(store, job.id));
 			try {
@@ -201,18 +225,30 @@ export function schedules(pi: ExtensionAPI) {
 			} catch {
 				busy = true;
 			}
-			if (busy || (await watched())) return void (quietSince = undefined);
+			const seen = await watched();
+			unsure = seen === undefined ? unsure + 1 : 0;
+			// Somebody is there, or may be: zmx gets a minute to say so.
+			if (seen === true || (seen === undefined && unsure < 30)) return void ((quietSince = undefined), sign());
+			// At work without a sign for hours is a question that nobody is there to answer.
+			if (busy && Date.now() - lastSign < STUCK_MS) return void (quietSince = undefined);
+			if (busy) {
+				ctx.abort();
+				// shutdown() waits for the agent, and an open question can hold that up.
+				setTimeout(() => process.exit(1), QUIET_MS);
+				return ctx.shutdown();
+			}
 			quietSince ??= Date.now();
 			if (Date.now() - quietSince >= QUIET_MS && (ran || Date.now() - started >= NEVER_RAN_MS)) ctx.shutdown();
 		}, TAKE_MS);
 		return () => {
 			clearInterval(timer);
-			off();
+			for (const off of offs) off();
 		};
 	};
 
 	return {
 		start(ctx: ExtensionContext) {
+			self.started = true;
 			stop?.();
 			tools(ctx);
 			const sessionId = ctx.sessionManager.getSessionId();
@@ -224,7 +260,7 @@ export function schedules(pi: ExtensionAPI) {
 				footer(ctx);
 				if (how === "here") void tick(store).catch(() => undefined);
 			}, TICK_MS);
-			const quiet = process.env.PI_SCHEDULED_WORK_OPENED === "1" ? endWhenQuiet(ctx) : undefined;
+			const quiet = self.opened ? endWhenQuiet(ctx) : undefined;
 			stop = () => {
 				clearInterval(take);
 				clearInterval(own);

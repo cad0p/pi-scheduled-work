@@ -47,7 +47,8 @@ when the next one comes.
 ### Where it lives
 
 In `<agent dir>/scheduled-work/`, a few small files per schedule. One systemd user timer,
-`pi-scheduled-work.timer`, looks at all of them each minute. It is there only while something is
+`pi-scheduled-work.timer`, looks at all of them each minute (an agent directory other than
+`~/.pi/agent` has its own, with a few letters more in the name). It is there only while something is
 scheduled: the last schedule takes it away.
 
 To run that look and the chats it opens in a systemd slice of your own, with its limits on memory and
@@ -62,6 +63,8 @@ processor, name it in `<agent dir>/scheduled-work.json`. Without it they run whe
 - The timer runs while you are logged in. For a server: `loginctl enable-linger`.
 - An opened chat has pi's own sign-ins, but not a key that is only in your shell's environment.
 - Without systemd (a Mac), schedules come only while a pi is open.
+- If the agent fails then (no sign-in, the model is down), the chat shows it. That run isn't repeated.
+- An opened chat whose agent asks something waits six hours for somebody to attach, then it closes.
 - After three openings that didn't work, the list says why, and the run comes when you open the chat.
 - An event nobody could look at for six hours ends, and the chat is told.
 - Before you remove the package, cancel what is scheduled. If you didn't:
