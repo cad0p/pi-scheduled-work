@@ -1,4 +1,5 @@
 {
+  "slice": "background.slice",
   "servers": {
     "somewhere": {
       "url": "https://example.invalid/where/the/door/answers/events",

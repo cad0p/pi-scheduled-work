@@ -1,10 +1,12 @@
 /**
- * pi-scheduled-work — start a pi agent because something happened (and, in time, on a clock).
+ * pi-scheduled-work — start a pi agent because it is time, or because something happened.
  *
- * This release holds the first half of the package: THE LISTENER. An open session keeps one
+ * TWO HALVES. SCHEDULES (src/schedules.ts, src/clock.mjs): a time, a timer or an event on GitHub, made by the
+ * agent with a tool, kept on disk and run by systemd, so they come when pi is closed too. And THE LISTENER,
+ * which is configured and lives as long as the session: an open session keeps one
  * question held at a source that can say "there is news, now"; when the answer is yes the chat
  * is given one line, which starts an idle agent and reaches a working one after its current tool
- * call. Nothing else is built yet, and the repo's README says what the other halves are.
+ * call.
  *
  * WHAT THE PACKAGE KNOWS ABOUT THE WORLD IS NOTHING: no address, no token, no words of anyone's.
  * All of it is configuration (src/config.ts), so the same code listens to any door that will hold
@@ -19,6 +21,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readConfig } from "./config.js";
 import type { WatchConfig } from "./config.js";
+import { schedules } from "./schedules.js";
 import { watch } from "./watch.js";
 
 /** The customType of the line this extension puts in the chat, and of its one-off notices. */
@@ -45,6 +48,8 @@ function isSubagent(ctx: ExtensionContext): boolean {
 export default function activate(pi: ExtensionAPI): void {
 	let live: AbortController | undefined;
 	let ctxNow: ExtensionContext | undefined;
+	const scheduled = schedules(pi);
+	scheduled.command();
 
 	const notice = (what: string) => {
 		pi.appendEntry(NOTICE_TYPE, { at: new Date().toISOString(), what });
@@ -71,8 +76,9 @@ export default function activate(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		ctxNow = ctx;
-		if (live) return;
 		if (isSubagent(ctx)) return;
+		scheduled.start(ctx);
+		if (live) return;
 		const { watch: sources, warnings } = readConfig();
 		for (const warning of warnings) notice(warning);
 		if (sources.length === 0) return;
@@ -82,6 +88,7 @@ export default function activate(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", () => {
+		scheduled.stop();
 		live?.abort();
 		live = undefined;
 		ctxNow = undefined;

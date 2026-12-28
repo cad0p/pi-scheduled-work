@@ -23,6 +23,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { sliceOf } from "./clock.mjs";
 import type { EventTrigger, Trigger } from "./trigger.js";
 import { isEventTrigger } from "./trigger.js";
 
@@ -142,9 +143,8 @@ function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warn
 		return undefined;
 	}
 	if (!isEventTrigger(trigger)) {
-		// A TRIGGER THIS RELEASE CANNOT RUN SAYS SO ONCE, and does nothing else. A clock, a delay and
-		// a cron are declared in src/trigger.ts and belong to this package's next piece.
-		warnings.push(`${where}: a "${trigger.type}" trigger is not built yet; only "event" is. Nothing is listening for it.`);
+		// SAID ONCE, and nothing else is done: a time belongs to a chat (src/trigger.ts).
+		warnings.push(`${where}: a "${trigger.type}" trigger can't be written here; only "event" can. For a time, ask for a schedule in the chat.`);
 		return undefined;
 	}
 	const name = text(entry.name, trigger.event);
@@ -186,8 +186,12 @@ export function readConfig(path = configPath()): WatchConfigResult {
 	} catch (error) {
 		return { watch: [], warnings: [`Ignoring ${path}: ${error instanceof Error ? error.message : String(error)}`] };
 	}
+	const { slice, wrong } = sliceOf(agentDirectory());
+	if (wrong !== undefined) warnings.push(`${path}: ${wrong}`);
+	// A file that only names the slice listens to nothing.
+	if (slice !== undefined && isRecord(parsed) && parsed.triggers === undefined) return { watch: [], warnings };
 	if (!isRecord(parsed) || !Array.isArray(parsed.triggers)) {
-		return { watch: [], warnings: [`Ignoring ${path}: expected an object with a "triggers" list.`] };
+		return { watch: [], warnings: [...warnings, `Ignoring ${path}: expected an object with a "triggers" list.`] };
 	}
 	const servers = readServers(parsed.servers, warnings);
 	const watch: WatchConfig[] = [];
