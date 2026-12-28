@@ -370,6 +370,18 @@ async function look(job, state, now) {
 
 // ---- opening a closed chat -------------------------------------------------------------------
 
+/**
+ * The systemd slice everything started here runs in, from "slice" in <agent dir>/scheduled-work.json. None unless it is
+ * set, and `wrong` when it can't be used: then none too.
+ * @param {string} agentDir @returns {{slice?: string, wrong?: string}}
+ */
+export function sliceOf(agentDir) {
+	const slice = read(join(agentDir, "scheduled-work.json"))?.slice;
+	if (slice === undefined) return {};
+	if (typeof slice === "string" && slice.length <= 100 && /^[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*\.slice$/.test(slice)) return { slice };
+	return { wrong: `"slice" must be the name of a systemd slice, like background.slice, so none is used.` };
+}
+
 /** @param {string} name */
 export const onPath = (name) => (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, name)).find((path) => existsSync(path));
 /** @param {string} text */
@@ -391,8 +403,9 @@ export const opener = (agentDir) => async (job) => {
 	const pi = `pi --session ${quoted(job.sessionFile)}`;
 	// "script" runs its line with $SHELL, and this one is for sh. pi gets the person's own back.
 	const shell = process.env.SHELL === undefined ? "" : `SHELL=${quoted(process.env.SHELL)}; export SHELL; `;
+	const { slice } = sliceOf(agentDir);
 	await run("systemd-run", [
-		"--user", "--collect", "--quiet", `--unit=${unitName(agentDir)}-chat-${job.sessionId}-${Date.now()}`, "--property=KillMode=process", "--property=StandardOutput=null", `--working-directory=${job.cwd}`,
+		"--user", "--collect", "--quiet", ...(slice === undefined ? [] : [`--slice=${slice}`]), `--unit=${unitName(agentDir)}-chat-${job.sessionId}-${Date.now()}`, "--property=KillMode=process", "--property=StandardOutput=null", `--working-directory=${job.cwd}`,
 		`--setenv=PATH=${process.env.PATH ?? ""}`, `--setenv=PI_CODING_AGENT_DIR=${agentDir}`, "--setenv=PI_SCHEDULED_WORK_OPENED=1", "--setenv=TERM=xterm-256color", "--setenv=SHELL=/bin/sh",
 		"--", "script", "-qec", `stty rows 50 cols 160; ${shell}exec ${zmx === undefined ? pi : `${quoted(zmx)} attach ${zmxName(job.sessionId)} ${pi}`}`, "/dev/null",
 	]);
@@ -446,8 +459,9 @@ export async function setTimer(agentDir) {
 	const unitText = (text) => `"${text.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
 	/** @param {string} text */
 	const word = (text) => unitText(text).replaceAll("$", "$$$$");
+	const { slice } = sliceOf(agentDir);
 	const files = {
-		[service]: `# Written by @cad0p/pi-scheduled-work. It goes when the last schedule does.\n[Unit]\nDescription=pi: what is scheduled in its chats\n\n[Service]\nType=oneshot\nTimeoutStartSec=120\nEnvironment=${unitText(`PATH=${process.env.PATH ?? ""}`)}\nExecStart=${word(process.execPath)} ${word(tickPath(agentDir))} ${word(agentDir)}\n`,
+		[service]: `# Written by @cad0p/pi-scheduled-work. It goes when the last schedule does.\n[Unit]\nDescription=pi: what is scheduled in its chats\n\n[Service]\nType=oneshot\nTimeoutStartSec=120\n${slice === undefined ? "" : `Slice=${slice}\n`}Environment=${unitText(`PATH=${process.env.PATH ?? ""}`)}\nExecStart=${word(process.execPath)} ${word(tickPath(agentDir))} ${word(agentDir)}\n`,
 		[timer]: `# Written by @cad0p/pi-scheduled-work. It goes when the last schedule does.\n[Unit]\nDescription=pi: what is scheduled in its chats, each minute\n\n[Timer]\nOnCalendar=minutely\nAccuracySec=5s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n`,
 	};
 	let changed = false;

@@ -50,6 +50,13 @@ In `<agent dir>/scheduled-work/`, a few small files per schedule. One systemd us
 `pi-scheduled-work.timer`, looks at all of them each minute. It is there only while something is
 scheduled: the last schedule takes it away.
 
+To run that look and the chats it opens in a systemd slice of your own, with its limits on memory and
+processor, name it in `<agent dir>/scheduled-work.json`. Without it they run where systemd puts them:
+
+```json
+{ "slice": "background.slice" }
+```
+
 ### What it can't do
 
 - The timer runs while you are logged in. For a server: `loginctl enable-linger`.
@@ -105,6 +112,7 @@ listener.
 
 | field | default | what it is |
 |---|---|---|
+| `slice` | none | the systemd user slice for [schedules](#where-it-lives); a file may hold this alone |
 | `servers` | — | name → `{url, headers, body}`. A header's value may be `file:<path>` or `env:<NAME>`, so a secret never has to be in this file |
 | `triggers[].type` | — | `"event"`. `at`, `every` and `cron` are refused with one line each: those are made in the chat, see [Schedules](#schedules) |
 | `triggers[].server` | — | the name of an entry under `servers` |
