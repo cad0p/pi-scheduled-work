@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.0.1-20261228.0
+
+- Schedules: `schedule`, `list_schedules` and `cancel_schedule` start this chat's agent at a time, on
+  a timer (`every`, `cron`), or when a pull request closes, its checks finish or a workflow run ends.
+- They come when pi is closed: a systemd user timer opens the chat in zmx, and it closes itself when
+  the agent is done and nobody is attached.
+- A run missed while the computer was off comes once, late, and says how many passed.
+- `slice` in `scheduled-work.json` puts the timer's look and the chats it opens in a systemd slice.
+- `/scheduled` lists every chat's schedules and cancels one; the footer says when the next one comes.
+
+## 0.0.1-20261225.0
+
+- The listener: an open main session holds one question at a source and puts one line in the chat
+  when the answer is yes. Configuration is `<agent dir>/scheduled-work.json`; the package holds no
+  address, no token and no words of anyone's.
+- One wake per unread state, one repeat after `repeatAfterMinutes`, and nothing after that: a line
+  still unread is a person's to see on the screen that already says so.
+- A drop is a pause, not an error: 1, 2, 3, 5, 8, 13, 15 seconds, and the place is never moved by a
+  failure. A door that holds no questions is said once and never asked again.
+- Subagents never listen (`subagents:role`), so a child cannot wake its parent.
