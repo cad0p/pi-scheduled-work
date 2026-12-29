@@ -28,7 +28,7 @@ const AT_ONCE = 50;
 const GIVE_UP_MS = 6 * 60 * MINUTE;
 /** A gh that listens takes about 20 MB of its own and 30 MB that they share. Further waits are looked at each minute. */
 const BELLS = 3;
-/** gh connects again by itself. When it ends, it was refused or killed: that one is left alone for this long. */
+/** gh connects again by itself. When it ends, it was refused: that one is left alone for this long. */
 const BELL_AGAIN_MS = 10 * MINUTE;
 
 const STATE = "com.github.pull_request.state.changed.v1";
@@ -183,12 +183,17 @@ export function watch({ gh, waits, seen, failed }) {
 		const bell = { key: rings.join(), end: new AbortController() };
 		bells.set(link, bell);
 		// Any line of its own is a reason to look: an event, and "Listening" after each new connection, which missed what came before.
-		const ended = () => {
+		/** @param {number} quiet */
+		const ended = (quiet) => {
 			if (bells.get(link) !== bell) return;
 			bells.delete(link);
-			quietUntil.set(link, Date.now() + BELL_AGAIN_MS);
+			quietUntil.set(link, Date.now() + quiet);
 		};
-		gh(["event", "listen", "--follow", "--resource", link, "--event", bell.key], { signal: bell.end.signal, line: (text) => void (/^(\{|Listening)/.test(text) && !bell.end.signal.aborted && ring()) }).then(ended, ended);
+		gh(["event", "listen", "--follow", "--resource", link, "--event", bell.key], { signal: bell.end.signal, line: (text) => void (/^(\{|Listening)/.test(text) && !bell.end.signal.aborted && ring()) }).then(
+			() => ended(BELL_AGAIN_MS),
+			// It couldn't run, or the machine it ran on went away: the next look tries again.
+			() => ended(0),
+		);
 	};
 
 	const hangAll = () => {
