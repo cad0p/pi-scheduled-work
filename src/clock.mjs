@@ -20,20 +20,19 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Cron } from "croner";
+import { gaveUp, ghHere, givenUp, look, sentence, wrongWithWait } from "./github.mjs";
 
 /** @typedef {{type: "at", at: string}} At */
 /** @typedef {{type: "every", every: string}} Every */
 /** @typedef {{type: "cron", cron: string, zone: string}} CronTrigger */
-/** @typedef {{type: "event", event: string, args: {repo: string, number: number}}} EventTrigger */
+/** @typedef {{type: "event"} & import("./github.mjs").Wait} EventTrigger */
 /** @typedef {At | Every | CronTrigger | EventTrigger} Trigger */
 /** @typedef {{id: string, sessionId: string, sessionFile: string, cwd: string, name: string, prompt: string, trigger: Trigger, createdAt: number}} Job */
 /** @typedef {{next: number | null, runs: number, lastAt?: number, error?: string, failingSince?: number, looks?: number, opens?: number, openedAt?: number}} State */
 /** @typedef {{dueAt: number, what?: string, last?: boolean}} Due */
 
 const MINUTE = 60_000;
-/** An event nobody could look at for this long is said, instead of being waited for in silence. */
-const GIVE_UP_MS = 6 * 60 * MINUTE;
-const LOOK_MS = 20_000;
+const RUN_MS = 20_000;
 const OPEN_TRIES = 3;
 /** How long an opened chat gets before it is opened again. */
 const OPEN_AGAIN_MS = 3 * MINUTE;
@@ -108,8 +107,7 @@ export function wrongWith(trigger, now) {
 			return `This cron line can't be read: ${said(error)}`;
 		}
 	} else {
-		if (EVENTS[trigger.event] === undefined) return `The events are ${Object.keys(EVENTS).join(", ")}.`;
-		if (!/^[\w.-]+\/[\w.-]+$/.test(trigger.args.repo) || !Number.isSafeInteger(trigger.args.number) || trigger.args.number <= 0) return "An event needs \"repo\" as owner/name and \"number\".";
+		return wrongWithWait(trigger);
 	}
 	return undefined;
 }
@@ -117,47 +115,14 @@ export function wrongWith(trigger, now) {
 /** @param {unknown} error */
 export const said = (error) => (error instanceof Error ? error.message : String(error)).trim().split("\n").slice(-1)[0]?.slice(0, 300) ?? "";
 
-// ---- events ----------------------------------------------------------------------------------
-
 /** @param {string} command @param {string[]} args @param {number} [timeout] @returns {Promise<string>} */
-const run = (command, args, timeout = LOOK_MS) =>
+const run = (command, args, timeout = RUN_MS) =>
 	new Promise((done, fail) => {
-		execFile(command, args, { timeout, encoding: "utf8", env: { ...process.env, GH_PROMPT_DISABLED: "1" } }, (error, out, err) => {
+		execFile(command, args, { timeout, encoding: "utf8" }, (error, out, err) => {
 			if (error === null) done(out);
 			else fail(new Error(error.killed ? `${command} gave no answer in ${timeout / 1000} s` : err.trim() || error.message));
 		});
 	});
-
-/** @param {string[]} args @returns {Promise<any>} */
-const gh = async (args) => JSON.parse(await run("gh", args));
-
-/**
- * What can be waited for. Each answers undefined while it hasn't happened, else what did. NOTHING
- * THAT SOMEBODY ELSE WROTE IS PASSED ON (a title, a branch, a check's name): it starts an agent.
- * @type {Record<string, (args: {repo: string, number: number}) => Promise<string | undefined>>}
- */
-export const EVENTS = {
-	"github.pull_request.closed": async ({ repo, number }) => {
-		const { state } = await gh(["pr", "view", String(number), "-R", repo, "--json", "state"]);
-		const link = `https://github.com/${repo}/pull/${number}`;
-		return state === "OPEN" ? undefined : state === "MERGED" ? `${link} is merged.` : `${link} was closed without merging.`;
-	},
-	"github.checks.completed": async ({ repo, number }) => {
-		const { statusCheckRollup: checks, state } = await gh(["pr", "view", String(number), "-R", repo, "--json", "state,statusCheckRollup"]);
-		const link = `https://github.com/${repo}/pull/${number}`;
-		/** A check run has status and conclusion, a commit status has only a state. @param {any} c */
-		const end = (c) => (c.status === undefined || c.status === null ? (["PENDING", "EXPECTED"].includes(c.state) ? "" : c.state) : c.status === "COMPLETED" ? c.conclusion : "");
-		const ends = (checks ?? []).map(end);
-		if (ends.length === 0) return state === "OPEN" ? undefined : `${link} is closed and has no checks.`;
-		if (ends.includes("")) return undefined;
-		const bad = ends.filter((/** @type {string} */ e) => !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(e)).length;
-		return `The checks of ${link} are finished: ${bad === 0 ? `all ${ends.length} passed` : `${bad} of ${ends.length} failed`}.`;
-	},
-	"github.workflow_run.completed": async ({ repo, number }) => {
-		const { status, conclusion } = await gh(["run", "view", String(number), "-R", repo, "--json", "status,conclusion"]);
-		return status === "completed" ? `https://github.com/${repo}/actions/runs/${number} is finished: ${/^[a-z_]+$/.test(conclusion) ? conclusion : "no result"}.` : undefined;
-	},
-};
 
 // ---- the store -------------------------------------------------------------------------------
 
@@ -302,9 +267,9 @@ async function alone(store, work) {
 /**
  * Marks what is due and opens the chats that are closed. It says nothing itself: a chat takes what is its own.
  * @param {string} store
- * @param {{now?: () => number, open?: (job: Job) => Promise<void>}} [how]
+ * @param {{now?: () => number, open?: (job: Job) => Promise<void>, gh?: import("./github.mjs").Gh}} [how]
  */
-export async function tick(store, { now = Date.now, open } = {}) {
+export async function tick(store, { now = Date.now, open, gh = ghHere } = {}) {
 	if (!existsSync(store)) return;
 	await alone(store, async () => {
 		const jobs = jobsIn(store);
@@ -317,18 +282,23 @@ export async function tick(store, { now = Date.now, open } = {}) {
 			// be another process's by now.
 			else if (taken !== undefined && (!isAlive(Number(taken)) || age(join(store, name)) > MINUTE)) renameSync(join(store, name), join(store, `${id}.due`));
 		}
-		await Promise.all(jobs.map((job) => one(store, job, now, open)));
+		// One question to GitHub for all of them. What is due by the clock doesn't wait for the answer.
+		const asked = jobs.flatMap(({ id, trigger }) => (trigger.type === "event" && !isDue(store, id) ? [trigger] : []));
+		const looked = asked.length === 0 ? undefined : look(asked, gh, now());
+		await Promise.all(jobs.map((job) => one(store, job, now, open, looked)));
 	});
 }
 
-/** @param {string} store @param {Job} job @param {() => number} now @param {((job: Job) => Promise<void>) | undefined} open */
-async function one(store, job, now, open) {
+/** @param {string} store @param {Job} job @param {() => number} now @param {((job: Job) => Promise<void>) | undefined} open @param {ReturnType<typeof look<EventTrigger>> | undefined} looked */
+async function one(store, job, now, open, looked) {
 	const state = stateOf(store, job);
 	const waiting = isDue(store, job.id);
 	/** @type {Due | undefined} */
 	let due;
 	if (job.trigger.type === "event") {
-		if (!waiting) due = await look(job, state, now);
+		const seen = waiting ? undefined : (await looked)?.get(job.trigger);
+		if (seen !== undefined && givenUp(state, seen, now())) due = { dueAt: now(), last: true, what: gaveUp(job.trigger) };
+		else if (seen?.event !== undefined) due = { dueAt: now(), what: sentence(job.trigger, seen.event) };
 	} else if (state.next !== null && state.next <= now()) {
 		// One that no chat has taken yet isn't written again: whoever takes it counts what passed since.
 		if (!waiting) due = { dueAt: state.next };
@@ -359,24 +329,6 @@ async function one(store, job, now, open) {
 	write(join(store, `${job.id}.state`), state);
 	// Cancelled or finished in the meantime.
 	if (!existsSync(join(store, `${job.id}.json`))) removeJob(store, job.id);
-}
-
-/** @param {Job} job @param {State} state @param {() => number} now @returns {Promise<Due | undefined>} */
-async function look(job, state, now) {
-	if (job.trigger.type !== "event") return undefined;
-	try {
-		const what = await /** @type {any} */ (EVENTS[job.trigger.event])(job.trigger.args);
-		delete state.error;
-		delete state.failingSince;
-		state.looks = 0;
-		return what === undefined ? undefined : { dueAt: now(), what };
-	} catch (error) {
-		state.error = said(error);
-		state.failingSince ??= now();
-		state.looks = (state.looks ?? 0) + 1;
-		if (now() - state.failingSince < GIVE_UP_MS || state.looks < 60) return undefined;
-		return { dueAt: now(), last: true, what: `Nobody could look whether it happened, ${state.looks} times in a row. The last answer: ${state.error}. This wait is over.` };
-	}
 }
 
 // ---- opening a closed chat -------------------------------------------------------------------

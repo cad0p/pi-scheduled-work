@@ -29,8 +29,9 @@ delete the branch". The agent has three tools:
 
 The events are `github.pull_request.closed` (says whether it was merged), `github.checks.completed`
 (a pull request's checks) and `github.workflow_run.completed` (`number` is the run's id). They are
-asked for with `gh`, as whoever is signed in there. What the chat gets never has words that somebody
-else wrote in it, no title and no check's name, because it starts an agent.
+asked for with `gh`, as whoever is signed in there, all of them with one question a minute. What the
+chat gets never has words that somebody else wrote in it, no title and no check's name, because it
+starts an agent.
 
 `/scheduled` shows every chat's schedules and cancels one. The footer says how many this chat has and
 when the next one comes.
@@ -66,7 +67,8 @@ processor, name it in `<agent dir>/scheduled-work.json`. Without it they run whe
 - If the agent fails then (no sign-in, the model is down), the chat shows it. That run isn't repeated.
 - An opened chat whose agent asks something waits six hours for somebody to attach, then it closes.
 - After three openings that didn't work, the list says why, and the run comes when you open the chat.
-- An event nobody could look at for six hours ends, and the chat is told.
+- An event GitHub gave no answer about for six hours ends, and the chat is told. One that just hasn't
+  happened yet waits for as long as it takes.
 - Before you remove the package, cancel what is scheduled. If you didn't:
   `systemctl --user disable --now pi-scheduled-work.timer`.
 
