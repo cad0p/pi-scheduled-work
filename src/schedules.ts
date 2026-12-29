@@ -8,8 +8,9 @@ import { execFile } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { snapshotBackgroundWork, sessionIdentityForms } from "@cad0p/pi-background-work";
 import { Type } from "typebox";
-import { addJob, EVENTS, isDue, jobsIn, type Job, markLive, newestLive, onPath, removeJob, said, setTimer, stateOf, storeOf, takeDue, tick, type Trigger, wrongWith } from "./clock.mjs";
+import { addJob, isDue, jobsIn, type Job, markLive, newestLive, onPath, removeJob, said, setTimer, stateOf, storeOf, takeDue, tick, type Trigger, wrongWith } from "./clock.mjs";
 import { agentDirectory } from "./config.js";
+import { EVENTS, ghHere, look, sentence } from "./github.mjs";
 
 const DUE_TYPE = "scheduled-work:due";
 const TAKE_MS = 2000;
@@ -34,7 +35,7 @@ export function when(trigger: Trigger): string {
 	if (trigger.type === "at") return "once";
 	if (trigger.type === "every") return `every ${trigger.every}`;
 	if (trigger.type === "cron") return `cron ${trigger.cron} (${trigger.zone})`;
-	return `${trigger.event} ${trigger.args.repo} ${trigger.args.number}`;
+	return `${trigger.name} ${trigger.arguments.repo} ${trigger.arguments.number}`;
 }
 
 function row(store: string, job: Job, here: string) {
@@ -156,17 +157,16 @@ export function schedules(pi: ExtensionAPI) {
 							? { type: "every", every: args.every }
 							: args.cron !== undefined
 								? { type: "cron", cron: args.cron, zone: Intl.DateTimeFormat().resolvedOptions().timeZone }
-								: { type: "event", event: String(args.event?.name), args: { repo: args.event?.repo ?? "", number: args.event?.number ?? 0 } };
+								: { type: "event", name: String(args.event?.name), arguments: { repo: args.event?.repo ?? "", number: args.event?.number ?? 0 } };
 				const wrong = wrongWith(trigger, Date.now());
 				if (wrong !== undefined) throw new Error(wrong);
 				const sessionFile = ctx.sessionManager.getSessionFile();
 				if (sessionFile === undefined) throw new Error("This chat isn't saved (--no-session), so nothing could open it again.");
 				if (trigger.type === "event") {
 					// One look now: a wrong number or a missing sign-in is said here, and what has happened needs no wait.
-					const already = await EVENTS[trigger.event]?.(trigger.args).catch((error: unknown) => {
-						throw new Error(`GitHub couldn't be asked: ${said(error)}`);
-					});
-					if (already !== undefined) return text(`Nothing to wait for, so nothing is scheduled. ${already}`);
+					const seen = (await look([trigger], ghHere)).get(trigger);
+					if (seen?.error !== undefined) throw new Error(`Nothing is scheduled: ${seen.error}.`);
+					if (seen?.event !== undefined) return text(`Nothing to wait for, so nothing is scheduled. ${sentence(trigger, seen.event)}`);
 				}
 				const job = addJob(store, { sessionId: ctx.sessionManager.getSessionId(), sessionFile, cwd: ctx.cwd, name: args.name, prompt: args.prompt, trigger }, Date.now());
 				try {
