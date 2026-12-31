@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **The listener starts with `/listen`**, in one chat, and goes on there after a reload, a rewind and a restart;
+  `/listen off` ends it. Before, every open chat listened. A configuration alone starts nothing any more.
+- **Your words come with the event** from a source that knows your sign-in, with `owner` in the trigger. They are marked
+  as yours (`scheduled-work:words`), so that pi-napkin's distill counts them as typed. Everything else stays a line.
+- A line that waited while Escape was pressed comes again; `/reload` no longer says the last line twice.
+- `repeatAfterMinutes` and `maxAgeMs` are gone: nothing is repeated, and the chat asks from where it was.
+- All waits on GitHub are one question a minute, instead of one each.
+- What can be waited for is a file of its own, `src/github.mjs`, for a server that is always up to use too. There a
+  wait is looked at within seconds: `gh event listen` rings, for three pull requests at once at most, and every wait is
+  still looked at each minute. Schedules of the CLI keep their minute.
+- A wait that ends without an answer from GitHub says so in one fixed sentence, without gh's own words.
+
 ## 0.0.1-20261228.0
 
 - Schedules: `schedule`, `list_schedules` and `cancel_schedule` start this chat's agent at a time, on

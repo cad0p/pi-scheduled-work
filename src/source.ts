@@ -72,6 +72,7 @@ function oneEvent(raw: unknown): EventOccurrence | undefined {
 	const event = raw as Record<string, unknown>;
 	if (typeof event.eventId !== "string" || event.eventId === "") return undefined;
 	return {
+		...(typeof event.cursor === "string" ? { cursor: event.cursor } : {}),
 		eventId: event.eventId,
 		name: typeof event.name === "string" ? event.name : "",
 		timestamp: typeof event.timestamp === "string" ? event.timestamp : "",
@@ -88,7 +89,7 @@ function count(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-export async function poll(config: WatchConfig, cursor: EventCursor, signal: AbortSignal): Promise<Answer> {
+export async function poll(config: WatchConfig, cursor: EventCursor, signal: AbortSignal, asks: Pick<PollEventsParams, "hold" | "maxAgeMs" | "delivered" | "chat"> = {}): Promise<Answer> {
 	const headers: Record<string, string> = { "content-type": "application/json" };
 	for (const [name, value] of Object.entries(config.server.headers)) {
 		const sent = resolve(value);
@@ -103,13 +104,12 @@ export async function poll(config: WatchConfig, cursor: EventCursor, signal: Abo
 	const body: PollEventsParams & Record<string, unknown> = {
 		...config.server.body,
 		name: config.trigger.event,
-		...(config.trigger.args ? { arguments: config.trigger.args } : {}),
+		// Only a source whose person the configuration names is asked for words.
+		...(config.trigger.args || config.owner ? { arguments: { ...config.trigger.args, ...(config.owner ? { words: true } : {}) } } : {}),
 		cursor,
-		// A DOOR MAY HONOUR THIS WITH A NULL CURSOR, which the extension's own poll ignores: it is
-		// how a session that opens a minute after a line was written still hears about that line.
-		maxAgeMs: config.maxAgeMs,
 		maxEvents: config.maxEvents,
 		hold: config.hold,
+		...asks,
 	};
 	// AbortSignal.timeout THROWS a RangeError for a delay outside its own bounds, and that throw
 	// would happen HERE, outside the try below, ending this watch rather than being reported as a
@@ -123,6 +123,8 @@ export async function poll(config: WatchConfig, cursor: EventCursor, signal: Abo
 			method: "POST",
 			headers,
 			body: JSON.stringify(body),
+			// Another address gets neither the secret nor a say in what the person wrote.
+			redirect: "error",
 			signal: AbortSignal.any([signal, asked]),
 		});
 	} catch (error) {

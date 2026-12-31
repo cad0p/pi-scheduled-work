@@ -45,14 +45,17 @@ export interface WatchConfig {
 	name: string;
 	/** The line put in the chat when the server has news. `{name}` is replaced. */
 	say: string;
+	/**
+	 * The person whose sign-in this server knows. Their words come with the event and count as theirs. Without it a
+	 * server only brings news, whatever it says of who wrote it.
+	 */
+	owner?: string;
+	/** How to answer one of their lines, for the agent. `{id}` is replaced. */
+	answer?: string;
 	/** Seconds each question is asked to be held. The server may hold less. */
 	hold: number;
 	/** Seconds before a question with no answer counts as a dead line. */
 	timeoutSeconds: number;
-	/** How long without anything newer before the same line is said once more. */
-	repeatAfterMinutes: number;
-	/** How far back "now" reaches for the first question, so a line written just before pi opened is heard. */
-	maxAgeMs: number;
 	/** Cap on the events one answer may carry. */
 	maxEvents: number;
 }
@@ -68,8 +71,6 @@ const MAX_TIMEOUT_SECONDS = 3600;
 
 const DEFAULTS = {
 	hold: 20,
-	repeatAfterMinutes: 5,
-	maxAgeMs: 60_000,
 	maxEvents: 50,
 };
 
@@ -131,6 +132,16 @@ function readServers(raw: unknown, warnings: string[]): Map<string, Server> {
 	return servers;
 }
 
+/** Whether nobody on the way can write: https, or this computer. */
+function safe(address: string): boolean {
+	try {
+		const { protocol, hostname } = new URL(address);
+		return protocol === "https:" || (protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(hostname));
+	} catch {
+		return false;
+	}
+}
+
 function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warnings: string[]): WatchConfig | undefined {
 	const where = `triggers[${at}]`;
 	if (!isRecord(entry)) {
@@ -158,19 +169,25 @@ function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warn
 		return undefined;
 	}
 	const hold = number(entry.hold, DEFAULTS.hold);
+	const owner = text(entry.owner, "").replace(/\s+/g, " ").trim();
+	if (owner !== "" && !safe(server.url)) {
+		// Whoever stands on the way could write in their name.
+		warnings.push(`${where} (${name}): a server that brings somebody's words is asked over https, so it isn't asked.`);
+		return undefined;
+	}
 	return {
 		trigger,
 		server,
 		name,
 		say: text(entry.say, `Something happened in {name}.`),
+		...(owner === "" ? {} : { owner }),
+		...(typeof entry.answer === "string" && entry.answer.trim() !== "" ? { answer: entry.answer } : {}),
 		hold,
 		// A DEAD LINE IS NOTICED INSIDE THE HOLD PLUS A FEW SECONDS, and the few seconds are here: a
 		// question a server never answers is what a dropped connection looks like. The ceiling is an
 		// hour because AbortSignal.timeout refuses a delay it cannot represent, and a number that
 		// large in a config file is a typo rather than a wish (a reader's finding, 2026-12-25).
 		timeoutSeconds: Math.min(number(entry.timeoutSeconds, hold + 5), MAX_TIMEOUT_SECONDS),
-		repeatAfterMinutes: number(entry.repeatAfterMinutes, DEFAULTS.repeatAfterMinutes),
-		maxAgeMs: number(entry.maxAgeMs, DEFAULTS.maxAgeMs),
 		// The events extension's own poll says maxEvents is at least 1; a 0 here would ask for
 		// nothing and be answered with nothing for ever.
 		maxEvents: Math.max(1, number(entry.maxEvents, DEFAULTS.maxEvents)),
