@@ -10,8 +10,7 @@
  * that schema changes, this file changes with it in one commit, which is why nothing else in this
  * package declares a field name of its own. What is left out is what this package does not use:
  * the JSON-RPC envelopes, the push/webhook variants, the event TYPE catalogue, the subscription
- * capability, and the optional per-occurrence `cursor`/`_meta` (poll carries the cursor at the
- * result level, and this package reads no metadata).
+ * capability, and the optional per-occurrence `_meta` (this package reads no metadata).
  *
  * Read the three fields that carry the design:
  *   - eventId  is stable per upstream event, so THE SAME EVENT TWICE IS DROPPED by whoever keeps a
@@ -21,7 +20,7 @@
  *   - truncated says that delivery started later than the cursor the caller held, so events were
  *              skipped. It is a fact for the listener to say out loud, never something to hide.
  *
- * TWO DEVIATIONS, DELIBERATE AND MARKED HERE.
+ * THREE DEVIATIONS, DELIBERATE AND MARKED HERE.
  *
  * ONE: the extension's events/poll has no "hold this question open" parameter - a client polls. The
  * door this package asks holds the question instead, because a laptop on a phone hotspot polling
@@ -33,6 +32,10 @@
  * held the question has no "come back in a while" to name, and a required field would then be a
  * number invented to satisfy a type. A caller reads it as 0 when it is absent, which is what an
  * immediate next poll is.
+ *
+ * THREE: `delivered` names the events that are in the chat now, and `chat` that chat, so that whoever
+ * wrote one can see that it was read. The extension has no word for that; a door that doesn't know it
+ * ignores it.
  */
 
 /** A subscription position. `null` means "now": nothing is replayed. */
@@ -51,6 +54,9 @@ export interface EventOccurrence {
 
 	/** Payload that conforms to the event type's `payloadSchema`. */
 	data: { [key: string]: unknown };
+
+	/** The position after this event. */
+	cursor?: string;
 }
 
 /** `events/poll`'s parameters, and the two fields this package adds on the wire. */
@@ -76,6 +82,12 @@ export interface PollEventsParams {
 
 	/** Seconds the door is asked to hold the question for when there is nothing to deliver. */
 	hold?: number;
+
+	/** The events that are in the chat now. */
+	delivered?: string[];
+
+	/** The chat they are in: its session id. */
+	chat?: string;
 }
 
 /** What an `events/poll` answers. */
