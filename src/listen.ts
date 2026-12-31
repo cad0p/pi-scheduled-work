@@ -7,7 +7,7 @@
  * (a fork, a helper's session) has another one. A second file says how far the listening has come: a chat that takes over
  * goes on there, so what was written while the first one was closed isn't lost.
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { newestLive, storeOf } from "./clock.mjs";
@@ -109,6 +109,16 @@ export function listening(pi: ExtensionAPI) {
 		for (const warning of warnings) notice(ctx, warning);
 		if (sources.length === 0) return;
 		const ended = new AbortController();
+		// pi writes a new chat's file only after its first answer. Until then what stands in the chat is lost with pi, so
+		// the place waits for the file.
+		const unwritten: Reached["from"] = {};
+		const write = () => {
+			if (Object.keys(unwritten).length === 0 || listener()?.sessionId !== sessionId) return;
+			if (!existsSync(ctx.sessionManager.getSessionFile() ?? "")) return;
+			const kept = reached(now.at);
+			put(reachedPath, { ...kept, from: { ...kept.from, ...unwritten } });
+			for (const name of Object.keys(unwritten)) delete unwritten[name];
+		};
 		const away = new Set<string>();
 		const status = () => {
 			const names = sources.map(({ name }) => (away.has(name) ? `${name} (no answer)` : name)).join(", ");
@@ -124,9 +134,8 @@ export function listening(pi: ExtensionAPI) {
 					bring: (events, brought) => bring(config, events, brought),
 					notice: (what) => notice(ctx, what),
 					reached: (from) => {
-						if (listener()?.sessionId !== sessionId) return;
-						const kept = reached(now.at);
-						put(reachedPath, { ...kept, from: { ...kept.from, [config.name]: from } });
+						unwritten[config.name] = from;
+						write();
 					},
 					answers: (yes) => {
 						if (yes ? away.delete(config.name) : !away.has(config.name) && away.add(config.name)) status();
@@ -145,6 +154,7 @@ export function listening(pi: ExtensionAPI) {
 			const { source, events } = message.details as Brought;
 			running[sources.findIndex(({ name }) => name === source)]?.stands(events);
 		});
+		const offs = [off, pi.on("turn_end", write), pi.on("agent_end", write)];
 		// Told within seconds when another chat takes over.
 		const look = setInterval(() => {
 			const other = listener();
@@ -156,7 +166,7 @@ export function listening(pi: ExtensionAPI) {
 		stop = () => {
 			clearInterval(look);
 			ended.abort();
-			off();
+			for (const one of offs) one();
 			ctx.ui.setStatus(STATUS, undefined);
 			stop = undefined;
 		};
