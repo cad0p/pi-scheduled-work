@@ -4,14 +4,15 @@
  * ONE CHAT, AND A PERSON SAYS WHICH. What comes in starts an agent and can be the person's own word, so it doesn't go
  * into every pi that is open. /listen writes the chat's id into one file; the newest /listen wins, and the chat that
  * listened before says so and stops. The id stays the same over a reload, a rewind and a restart, and a copy of the chat
- * (a fork, a helper's session) has another one.
+ * (a fork, a helper's session) has another one. A second file says how far the listening has come: a chat that takes over
+ * goes on there, so what was written while the first one was closed isn't lost.
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { newestLive, storeOf } from "./clock.mjs";
 import { agentDirectory, readConfig, type WatchConfig } from "./config.js";
-import type { EventOccurrence } from "./events.js";
+import type { EventCursor, EventOccurrence } from "./events.js";
 import { watch, type Brought, type Place } from "./watch.js";
 import { framed, wordsIn } from "./words.mjs";
 
@@ -30,9 +31,16 @@ interface Listener {
 	at: number;
 }
 
+/** How far the listening has come, whichever chat did it: since when, and per source after what. */
+interface Reached {
+	since: number;
+	from: Record<string, EventCursor>;
+}
+
 export function listening(pi: ExtensionAPI) {
 	const store = storeOf(agentDirectory());
 	const path = join(store, "listen.json");
+	const reachedPath = join(store, "listen-reached.json");
 	let stop: (() => void) | undefined;
 
 	const listener = (): Listener | undefined => {
@@ -44,18 +52,35 @@ export function listening(pi: ExtensionAPI) {
 		}
 	};
 
+	const put = (file: string, value: Listener | Reached) => {
+		mkdirSync(store, { recursive: true, mode: 0o700 });
+		writeFileSync(`${file}.${process.pid}`, JSON.stringify(value), { mode: 0o600 });
+		renameSync(`${file}.${process.pid}`, file);
+	};
+
+	const reached = (since: number): Reached => {
+		try {
+			const kept = JSON.parse(readFileSync(reachedPath, "utf8")) as Partial<Reached>;
+			if (typeof kept.since === "number" && typeof kept.from === "object" && kept.from !== null) return { since: kept.since, from: kept.from };
+		} catch {
+			// None yet, or none that can be read: from when this chat began.
+		}
+		return { since, from: {} };
+	};
+
 	const notice = (ctx: ExtensionContext, what: string) => {
 		pi.appendEntry(NOTICE_TYPE, { at: new Date().toISOString(), what });
 		ctx.ui.notify(what, "warning");
 	};
 
-	/** What this chat has of one source since it began to listen. */
-	const placeOf = (ctx: ExtensionContext, source: string, since: number): Place => {
+	/** What this chat has of one source since it began to listen, and where it goes on. */
+	const placeOf = (ctx: ExtensionContext, source: string, began: number): Place => {
+		const { since, from } = reached(began);
 		const brought = ctx.sessionManager
 			.getEntries()
-			.flatMap((entry) => (entry.type === "custom_message" && (entry.customType === NEWS_TYPE || entry.customType === WORDS_TYPE) && Date.parse(entry.timestamp) >= since ? [entry.details as Brought] : []))
+			.flatMap((entry) => (entry.type === "custom_message" && (entry.customType === NEWS_TYPE || entry.customType === WORDS_TYPE) && Date.parse(entry.timestamp) >= began ? [entry.details as Brought] : []))
 			.filter((one) => one?.source === source && Array.isArray(one.events));
-		return { chat: ctx.sessionManager.getSessionId(), from: brought.at(-1)?.from ?? null, since, had: brought.flatMap((one) => one.events) };
+		return { chat: ctx.sessionManager.getSessionId(), from: brought.at(-1)?.from ?? from[source] ?? null, since, had: brought.flatMap((one) => one.events) };
 	};
 
 	const bring = (config: WatchConfig, events: EventOccurrence[], brought: Brought) => {
@@ -98,7 +123,12 @@ export function listening(pi: ExtensionAPI) {
 					busy: () => !ctx.isIdle(),
 					bring: (events, brought) => bring(config, events, brought),
 					notice: (what) => notice(ctx, what),
-					reached: (yes) => {
+					reached: (from) => {
+						if (listener()?.sessionId !== sessionId) return;
+						const kept = reached(now.at);
+						put(reachedPath, { ...kept, from: { ...kept.from, [config.name]: from } });
+					},
+					answers: (yes) => {
 						if (yes ? away.delete(config.name) : !away.has(config.name) && away.add(config.name)) status();
 					},
 				},
@@ -150,9 +180,10 @@ export function listening(pi: ExtensionAPI) {
 					if (sources.length === 0) return ctx.ui.notify(["Nothing to listen to: scheduled-work.json names nothing.", ...warnings].join("\n"), "warning");
 					if (ctx.sessionManager.getSessionFile() === undefined) return ctx.ui.notify("This chat isn't saved (--no-session), so it can't listen.", "warning");
 					if (!here) {
-						mkdirSync(store, { recursive: true, mode: 0o700 });
-						writeFileSync(`${path}.${process.pid}`, JSON.stringify({ sessionId: ctx.sessionManager.getSessionId(), at: Date.now() }), { mode: 0o600 });
-						renameSync(`${path}.${process.pid}`, path);
+						const before = listener();
+						const at = Date.now();
+						put(reachedPath, before === undefined ? { since: at, from: {} } : reached(before.at));
+						put(path, { sessionId: ctx.sessionManager.getSessionId(), at });
 					}
 					begin(ctx);
 					ctx.ui.notify(`This chat listens to ${sources.map(({ name }) => name).join(", ")}, also after a restart. Stop it with /listen off.`, "info");

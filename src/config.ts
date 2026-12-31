@@ -132,6 +132,16 @@ function readServers(raw: unknown, warnings: string[]): Map<string, Server> {
 	return servers;
 }
 
+/** Whether nobody on the way can write: https, or this computer. */
+function safe(address: string): boolean {
+	try {
+		const { protocol, hostname } = new URL(address);
+		return protocol === "https:" || (protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(hostname));
+	} catch {
+		return false;
+	}
+}
+
 function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warnings: string[]): WatchConfig | undefined {
 	const where = `triggers[${at}]`;
 	if (!isRecord(entry)) {
@@ -160,7 +170,7 @@ function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warn
 	}
 	const hold = number(entry.hold, DEFAULTS.hold);
 	const owner = text(entry.owner, "").replace(/\s+/g, " ").trim();
-	if (owner !== "" && !/^(https:|http:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/])/.test(server.url)) {
+	if (owner !== "" && !safe(server.url)) {
 		// Whoever stands on the way could write in their name.
 		warnings.push(`${where} (${name}): a server that brings somebody's words is asked over https, so it isn't asked.`);
 		return undefined;

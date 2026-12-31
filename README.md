@@ -79,9 +79,10 @@ what **you** wrote there with your words.
 
 Type `/listen` in the chat that is to hear it. The footer then says `listening: <names>`.
 
-- **One chat listens**, the one where `/listen` was typed last. The one before says so and stops.
+- **One chat listens**, the one where `/listen` was typed last. The one before says so and stops, and
+  the new one goes on where it stood: what you wrote while it was closed comes there.
 - **It goes on** after `/reload`, a rewind and a restart of pi in the same chat. What came while pi was
-  closed comes when the chat is opened again. `/listen off` ends it.
+  closed comes when the chat is opened again. `/listen off` ends it, and the next `/listen` starts from then.
 - What comes starts an idle agent and reaches a working one after its current tool call.
 - **Nothing is lost.** An event is over only when it stands in the chat: one that waited while you
   pressed Escape comes again, and so does one that waited when pi ended. In doubt it comes twice.
@@ -106,7 +107,7 @@ quotes. The address has to be https (or this computer), and a redirect isn't fol
 that source, or can sign in there as you, writes as you**: name `owner` only for a source of your own.
 
 For other extensions: the message's type is `scheduled-work:words`, and `details.words` holds your text
-alone (pi-napkin's distill reads it). News has the type `scheduled-work:news`.
+alone, with what you quote in it behind `>` (pi-napkin's distill reads it and leaves the quotes out). News has the type `scheduled-work:news`.
 
 ### Configuration
 
@@ -172,7 +173,7 @@ The shape is the **MCP Events extension's**, copied into `src/events.ts`. Every 
 
 Three things aren't in the extension, and a source that doesn't know them ignores them: `hold` keeps the
 question open instead of a poll every second; `maxAgeMs` counts with a `null` cursor too, so that a chat
-hears what came since `/listen`; and `delivered` with `chat` names the events that stand in that chat
+hears what came since listening began; and `delivered` with `chat` names the events that stand in that chat
 now, so that whoever wrote them can see that they were read. A source answers with what came **strictly
 after** the cursor: that is what makes the next question a wait.
 

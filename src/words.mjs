@@ -21,6 +21,17 @@ const UNSEEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}]/gu;
 /** @param {string} text */
 const clean = (text) => text.replace(BREAKS, "\n").replace(UNSEEN, "");
 
+/**
+ * What they quote stays a quote: a break that only some see, inside a line that starts with ">", would put the rest of
+ * somebody else's line among their own.
+ * @param {string} text
+ */
+const quotesWhole = (text) =>
+	text
+		.split(/\r?\n/)
+		.map((line) => (/^\s{0,3}>/.test(line.replace(UNSEEN, "")) ? line.replace(BREAKS, "\n> ") : line))
+		.join("\n");
+
 /** @param {unknown} value @returns {Record<string, unknown>} */
 const record = (value) => (typeof value === "object" && value !== null ? /** @type {Record<string, unknown>} */ (value) : {});
 
@@ -37,7 +48,7 @@ const record = (value) => (typeof value === "object" && value !== null ? /** @ty
 export function wordsIn(event) {
 	const { author, text, cut, thread } = event.data;
 	if (author !== "owner" || typeof text !== "string" || !ID.test(event.eventId)) return undefined;
-	const said = clean(text).trim();
+	const said = clean(quotesWhole(text)).trim();
 	if (said === "") return undefined;
 	const { id, title, author: by } = record(thread);
 	return {

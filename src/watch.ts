@@ -31,6 +31,8 @@ export interface Brought {
 export interface WatchHooks {
 	/** Whether this pi is the one that listens now. Another chat can take over, or the same chat in another window. */
 	mine: () => boolean;
+	/** All that was handed over stands in the chat: another chat that takes over goes on from here. */
+	reached: (from: EventCursor) => void;
 	/** Hand events to the chat. */
 	bring: (events: EventOccurrence[], brought: Brought) => void;
 	/** Whether the agent is at work: then a message that isn't in the chat yet is still in pi's queue. */
@@ -38,7 +40,7 @@ export interface WatchHooks {
 	/** Something a person should know once. */
 	notice: (what: string) => void;
 	/** The server answers, or it hasn't for a while. */
-	reached: (yes: boolean) => void;
+	answers: (yes: boolean) => void;
 }
 
 /** Where a chat is in one subscription. */
@@ -46,7 +48,7 @@ export interface Place {
 	/** The chat's session id. */
 	chat: string;
 	from: EventCursor;
-	/** When the chat began to listen: a null cursor reaches back to it. */
+	/** When listening began, here or in the chat before: a null cursor reaches back to it. */
 	since: number;
 	/** What stands in the chat already. */
 	had: string[];
@@ -76,25 +78,33 @@ export function pause(seconds: number, signal: AbortSignal): Promise<void> {
 	});
 }
 
+/** Seconds after so many tries. */
+const waitAfter = (tries: number) => RETRY_SECONDS[Math.min(tries, RETRY_SECONDS.length) - 1] ?? 15;
+
 interface Sent {
 	events: EventOccurrence[];
 	brought: Brought;
+	/** Where to go on once it stands in the chat. */
+	next: EventCursor;
 	at: number;
+	tries: number;
 }
 
 export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, signal: AbortSignal) {
 	const had = new Set(place.had);
 	/** Handed to pi and not in the chat yet. */
 	const open: Sent[] = [];
+	let handed = place.from;
 
 	const hand = (sent: Sent) => {
 		sent.at = Date.now();
+		sent.tries += 1;
 		hooks.bring(sent.events, sent.brought);
 	};
 
 	const again = setInterval(() => {
 		if (open.length === 0 || hooks.busy() || !hooks.mine()) return;
-		for (const sent of open) if (Date.now() - sent.at > LOOK_SECONDS * 1000) hand(sent);
+		for (const sent of open) if (Date.now() - sent.at > Math.max(LOOK_SECONDS, waitAfter(sent.tries)) * 1000) hand(sent);
 	}, LOOK_SECONDS * 1000);
 	again.unref?.();
 	signal.addEventListener("abort", () => clearInterval(again), { once: true });
@@ -127,7 +137,7 @@ export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, sign
 
 			if (answer.kind === "refused") {
 				// This address answers no events/poll: no retry, and said once, so that a person knows why nothing comes.
-				hooks.reached(false);
+				hooks.answers(false);
 				hooks.notice(`${config.name}: ${answer.why}. Nothing is being listened to.`);
 				return;
 			}
@@ -137,13 +147,13 @@ export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, sign
 					refused = true;
 				}
 				failures += 1;
-				if (failures === TOLD_AFTER) hooks.reached(false);
-				await pause(RETRY_SECONDS[Math.min(failures, RETRY_SECONDS.length) - 1] ?? 15, signal);
+				if (failures === TOLD_AFTER) hooks.answers(false);
+				await pause(waitAfter(failures), signal);
 				continue;
 			}
 			failures = 0;
 			refused = false;
-			hooks.reached(true);
+			hooks.answers(true);
 			if (answer.truncated && !truncated) {
 				hooks.notice(`${config.name}: the server says some events were skipped (truncated), so something may not have been said.`);
 				truncated = true;
@@ -155,21 +165,22 @@ export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, sign
 			for (const event of fresh) had.add(event.eventId);
 			if (fresh.length > 0) {
 				// Asked again from before the oldest message that isn't in the chat yet, or this one would hide it.
-				const one: Sent = { events: fresh, brought: { source: config.name, events: fresh.map((event) => event.eventId), from: open[0]?.brought.from ?? sent }, at: 0 };
+				const one: Sent = { events: fresh, brought: { source: config.name, events: fresh.map((event) => event.eventId), from: open[0]?.brought.from ?? sent }, next: answer.cursor ?? sent, at: 0, tries: 0 };
 				open.push(one);
+				handed = one.next;
 				hand(one);
 			}
 
 			// What an answer without a cursor leaves is the place that was asked from.
 			if (answer.cursor !== null) cursor = answer.cursor;
-			if (answer.hasMore) continue;
+			// A door that neither held the question nor moved the place would be asked at full speed for ever.
+			const moved = answer.cursor !== null && answer.cursor !== sent;
+			if (answer.hasMore && moved) continue;
 			const next = answer.nextPollMs ?? 0;
 			if (next > 0) {
 				await pause(next / 1000, signal);
 				continue;
 			}
-			// A door that neither held the question nor moved the place would be asked at full speed for ever.
-			const moved = answer.cursor !== null && answer.cursor !== sent;
 			if (!moved || answer.events.length === 0) {
 				const rest = Math.max(1, config.hold) - answer.elapsedMs / 1000;
 				if (answer.elapsedMs < config.hold * 900 && rest > 0) await pause(rest, signal);
@@ -182,7 +193,10 @@ export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, sign
 		/** These stand in the chat now. */
 		stands(events: readonly string[]) {
 			const at = open.findIndex((sent) => sent.brought.events.every((id) => events.includes(id)));
-			if (at >= 0) open.splice(at, 1);
+			if (at >= 0) {
+				open.splice(at, 1);
+				if (open.length === 0) hooks.reached(handed);
+			}
 			untold = [...untold, ...events];
 			void tell().catch(() => undefined);
 		},
