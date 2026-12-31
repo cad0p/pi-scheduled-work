@@ -1,6 +1,6 @@
 {
   "name": "@cad0p/pi-scheduled-work",
-  "version": "0.0.1-20261228.0",
+  "version": "0.0.0",
   "description": "Start a pi agent at a time, on a timer, or because something happened",
   "author": "Pier Carlo Cadoppi",
   "license": "MIT",

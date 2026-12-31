@@ -1,18 +1,14 @@
 /**
- * watch.ts — one event subscription, asked over and over, and the one line it becomes in the chat.
+ * watch.ts — one event subscription, asked over and over, and what the chat gets of it.
  *
- * THE RULE THIS LOOP KEEPS: ONE WAKE PER EVENT, a single repeat if nothing newer follows within a
- * sensible time, and never a flood. Three things make that true and each is one line of the design:
+ * AN EVENT IS OVER ONCE IT STANDS IN THE CHAT, and not when it was handed to pi: pi queues a message
+ * for a working agent and throws the queue away when the person presses Escape. So each message
+ * says which events it holds and from where to ask again, and the chat's own file is the only
+ * memory: after a reload, a restart or a rewind it says what has come and where to go on. A message
+ * that isn't in the chat although the agent is idle is sent again. In doubt an event comes twice.
  *
- *   - THE CURSOR IS THE SERVER'S, NOT OURS. It is handed back exactly as it was given, and the
- *     server's own comparison (strictly after) is what makes a question that has already been
- *     answered be HELD the next time instead of answered at once for ever. Nothing here moves
- *     anybody else's reading place: the tool the wake names reads what it reads, by its own place.
- *   - THE SAME EVENT TWICE IS DROPPED, by eventId, which is what that field is for. A reconnect, a
- *     replayed page or a server that answers the same question twice cannot say the same line twice.
- *   - A FAILED WAKE IS SAID AGAIN. If telling the chat throws, or the server says nothing newer has
- *     followed for a whole window, the cursor is NOT moved and the line is said once more. That is
- *     the "if the wake is lost, say it again" rule, with a real signal behind it.
+ * THE CURSOR IS THE SERVER'S. It is handed back exactly as it was given, and the server's own
+ * comparison (strictly after) is what makes the next question a wait instead of an answer at once.
  *
  * A DEAD LINE IS THE NORMAL CASE on a laptop on a phone hotspot, so it is a pause and not an error:
  * 1, 2, 3, 5, 8, 13, 15 seconds and then 15. The cursor is never moved by a failure, so a drop makes
@@ -20,21 +16,49 @@
  */
 
 import type { WatchConfig } from "./config.js";
-import type { EventCursor } from "./events.js";
+import type { EventCursor, EventOccurrence } from "./events.js";
 import { poll } from "./source.js";
 
+/** What a message in the chat keeps of the events it brought: enough to go on from there. */
+export interface Brought {
+	/** The trigger's name: several can listen in one chat. */
+	source: string;
+	events: string[];
+	/** Where to ask again so that nothing is missed. null: from `since`. */
+	from: EventCursor;
+}
+
 export interface WatchHooks {
-	/** Put one line in the chat. It carries no words of anyone's: the words are the server's. */
-	wake: (line: string, details: Record<string, unknown>) => void;
-	/** Something a person should know once, and the loop never says twice. */
+	/** Whether this pi is the one that listens now. Another chat can take over, or the same chat in another window. */
+	mine: () => boolean;
+	/** All that was handed over stands in the chat: another chat that takes over goes on from here. */
+	reached: (from: EventCursor) => void;
+	/** Hand events to the chat. */
+	bring: (events: EventOccurrence[], brought: Brought) => void;
+	/** Whether the agent is at work: then a message that isn't in the chat yet is still in pi's queue. */
+	busy: () => boolean;
+	/** Something a person should know once. */
 	notice: (what: string) => void;
+	/** The server answers, or it hasn't for a while. */
+	answers: (yes: boolean) => void;
+}
+
+/** Where a chat is in one subscription. */
+export interface Place {
+	/** The chat's session id. */
+	chat: string;
+	from: EventCursor;
+	/** When listening began, here or in the chat before: a null cursor reaches back to it. */
+	since: number;
+	/** What stands in the chat already. */
+	had: string[];
 }
 
 const RETRY_SECONDS = [1, 2, 3, 5, 8, 13, 15];
-const WAKE_RETRY_SECONDS = 15;
-const DEAD_CURSOR_SECONDS = 15;
-/** How many event ids are remembered. A day of a busy feed is far inside it. */
-const SEEN_LIMIT = 2000;
+/** After so many dead questions in a row a person is told. */
+const TOLD_AFTER = 3;
+/** How often a pi that isn't the one to listen looks whether it is now, and how often a lost message is looked for. */
+const LOOK_SECONDS = 2;
 
 /** Sleep, and end early when the session does. `unref` keeps a pending pause from holding pi open. */
 export function pause(seconds: number, signal: AbortSignal): Promise<void> {
@@ -54,132 +78,127 @@ export function pause(seconds: number, signal: AbortSignal): Promise<void> {
 	});
 }
 
-export async function watch(config: WatchConfig, hooks: WatchHooks, signal: AbortSignal): Promise<void> {
-	// NULL IS "NOW" in the event shape, and `maxAgeMs` asks the door to reach back that far from now,
-	// so a line written while pi was closed is still heard when it opens.
-	let cursor: EventCursor = null;
-	const windowMs = Math.max(1, config.repeatAfterMinutes * 60) * 1000;
-	const pacedMs = Math.max(1, config.hold) * 1000;
-	const line = config.say.replaceAll("{name}", config.name);
-	const seen = new Set<string>();
-	const remembered: string[] = [];
-	let toldAt = 0;         // when the chat was last told about anything
-	let nudged = false;     // whether the line we said has already had its one repeat
-	let failures = 0;
-	let truncated = false;
-	let refused = false;    // a credential refusal is said once, not once per try
+/** Seconds after so many tries. */
+const waitAfter = (tries: number) => RETRY_SECONDS[Math.min(tries, RETRY_SECONDS.length) - 1] ?? 15;
 
-	while (!signal.aborted) {
-		const sent = cursor;
-		const answer = await poll(config, cursor, signal);
-		if (signal.aborted) return;
+interface Sent {
+	events: EventOccurrence[];
+	brought: Brought;
+	/** Where to go on once it stands in the chat. */
+	next: EventCursor;
+	at: number;
+	tries: number;
+}
 
-		if (answer.kind === "refused") {
-			// THIS SERVER ANSWERS NO events/poll: an older feed, or an address that is not a door. It
-			// stays quiet - no retry, no wake - and says so once, so a person knows why nothing
-			// happens instead of finding out days later. Only an answer that says the DOOR does not
-			// exist stops a watch: a refusal of the CREDENTIAL is "dead" (src/source.ts), because a
-			// rotated or unreadable secret is a thing that comes back by itself.
-			hooks.notice(`${config.name}: ${answer.why}. Nothing is being listened to.`);
-			return;
-		}
-		if (answer.kind === "dead") {
-			// A DEAD LINE IS THE NORMAL CASE on a phone hotspot: a drop, a timeout, a 5xx, a secret
-			// that could not be read, or a credential the server refused. The cursor is NOT moved: a
-			// drop makes a line late and never lost. Said once, so a person can see WHY nothing
-			// arrives, without a line every fifteen seconds.
-			if (answer.credential && !refused) {
-				hooks.notice(`${config.name}: ${answer.why}. Asking again every fifteen seconds.`);
-				refused = true;
+export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, signal: AbortSignal) {
+	const had = new Set(place.had);
+	/** Handed to pi and not in the chat yet. */
+	const open: Sent[] = [];
+	let handed = place.from;
+
+	const hand = (sent: Sent) => {
+		sent.at = Date.now();
+		sent.tries += 1;
+		hooks.bring(sent.events, sent.brought);
+	};
+
+	const again = setInterval(() => {
+		if (open.length === 0 || hooks.busy() || !hooks.mine()) return;
+		for (const sent of open) if (Date.now() - sent.at > Math.max(LOOK_SECONDS, waitAfter(sent.tries)) * 1000) hand(sent);
+	}, LOOK_SECONDS * 1000);
+	again.unref?.();
+	signal.addEventListener("abort", () => clearInterval(again), { once: true });
+
+	/** The writer sees that it was read. Told again with the next message when it fails. */
+	let untold = place.had;
+	const tell = async () => {
+		const delivered = untold;
+		if (delivered.length === 0) return;
+		const answer = await poll(config, null, signal, { hold: 0, maxAgeMs: 0, delivered, chat: place.chat });
+		if (answer.kind === "answered") untold = untold.filter((id) => !delivered.includes(id));
+	};
+
+	const loop = async () => {
+		let cursor = place.from;
+		let failures = 0;
+		let refused = false; // a credential refusal is said once, not once per try
+		let truncated = false;
+		void tell().catch(() => undefined);
+
+		while (!signal.aborted) {
+			if (!hooks.mine()) {
+				await pause(LOOK_SECONDS, signal);
+				continue;
 			}
-			const wait = RETRY_SECONDS[Math.min(failures, RETRY_SECONDS.length - 1)] ?? 15;
-			failures += 1;
-			await pause(wait, signal);
-			continue;
-		}
-		failures = 0;
-		refused = false;
-		if (answer.truncated && !truncated) {
-			hooks.notice(`${config.name}: the server says some events were skipped (truncated), so something may not have been said.`);
-			truncated = true;
-		}
+			const sent = cursor;
+			// A null cursor is "now", and `maxAgeMs` asks the door to reach back to when this chat began to listen.
+			const answer = await poll(config, cursor, signal, cursor === null ? { maxAgeMs: Date.now() - place.since } : {});
+			if (signal.aborted) return;
 
-		const fresh: string[] = [];
-		for (const event of answer.events) {
-			if (seen.has(event.eventId)) continue;
-			seen.add(event.eventId);
-			remembered.push(event.eventId);
-			fresh.push(event.eventId);
-		}
-		while (remembered.length > SEEN_LIMIT) {
-			const gone = remembered.shift();
-			if (gone !== undefined) seen.delete(gone);
-		}
-
-		const now = Date.now();
-		if (fresh.length > 0) {
-			// ONE LINE FOR THE WHOLE BATCH, and the ids go with it. THIS CALL CANNOT TELL WHETHER THE
-			// CHAT TOOK IT: pi's sendMessage returns void and reports a delivery failure to its own
-			// error channel rather than throwing (agent-session.js, tried by a reader 2026-12-25), so
-			// a lost delivery is invisible here. What covers that is THE ONE REPEAT below: nothing
-			// newer follows for a whole window, so the same line is said once more, and that repeat
-			// is the retry. A host that DOES throw is still handled, and the cursor then stays put.
-			try {
-				hooks.wake(line, { events: fresh, event: config.trigger.event, truncated: answer.truncated });
-			} catch {
-				for (const id of fresh) {
-					seen.delete(id);
-					const at = remembered.indexOf(id);
-					if (at >= 0) remembered.splice(at, 1);
+			if (answer.kind === "refused") {
+				// This address answers no events/poll: no retry, and said once, so that a person knows why nothing comes.
+				hooks.answers(false);
+				hooks.notice(`${config.name}: ${answer.why}. Nothing is being listened to.`);
+				return;
+			}
+			if (answer.kind === "dead") {
+				if (answer.credential && !refused) {
+					hooks.notice(`${config.name}: ${answer.why}. Asking again every fifteen seconds.`);
+					refused = true;
 				}
-				await pause(WAKE_RETRY_SECONDS, signal);
+				failures += 1;
+				if (failures === TOLD_AFTER) hooks.answers(false);
+				await pause(waitAfter(failures), signal);
 				continue;
 			}
-			toldAt = now;
-			nudged = false;
-		} else if (toldAt > 0 && !nudged && now - toldAt >= windowMs) {
-			// NOTHING NEWER HAS FOLLOWED IN A WHOLE WINDOW: say the same line once more, then never
-			// again for it. This is the one sense in which an open session can know that what it said
-			// was not acted on - and, since a delivery failure is invisible (above), it is also the
-			// only retry there is.
-			try {
-				hooks.wake(line, { repeat: true, event: config.trigger.event });
-				nudged = true;
-			} catch {
-				await pause(WAKE_RETRY_SECONDS, signal);
+			failures = 0;
+			refused = false;
+			hooks.answers(true);
+			if (answer.truncated && !truncated) {
+				hooks.notice(`${config.name}: the server says some events were skipped (truncated), so something may not have been said.`);
+				truncated = true;
+			}
+			// Another chat can have taken over while the question was held: what came is that chat's.
+			if (!hooks.mine()) continue;
+
+			const fresh = answer.events.filter((event) => !had.has(event.eventId));
+			for (const event of fresh) had.add(event.eventId);
+			if (fresh.length > 0) {
+				// Asked again from before the oldest message that isn't in the chat yet, or this one would hide it.
+				const one: Sent = { events: fresh, brought: { source: config.name, events: fresh.map((event) => event.eventId), from: open[0]?.brought.from ?? sent }, next: answer.cursor ?? sent, at: 0, tries: 0 };
+				open.push(one);
+				handed = one.next;
+				hand(one);
+			}
+
+			// What an answer without a cursor leaves is the place that was asked from.
+			if (answer.cursor !== null) cursor = answer.cursor;
+			// A door that neither held the question nor moved the place would be asked at full speed for ever.
+			const moved = answer.cursor !== null && answer.cursor !== sent;
+			if (answer.hasMore && moved) continue;
+			const next = answer.nextPollMs ?? 0;
+			if (next > 0) {
+				await pause(next / 1000, signal);
 				continue;
 			}
+			if (!moved || answer.events.length === 0) {
+				const rest = Math.max(1, config.hold) - answer.elapsedMs / 1000;
+				if (answer.elapsedMs < config.hold * 900 && rest > 0) await pause(rest, signal);
+			}
 		}
+	};
 
-		if (answer.cursor !== null) cursor = answer.cursor;
-		if (answer.hasMore) continue;
-
-		// THE SERVER'S OWN PACE, IF IT NAMED ONE (it says "come back shortly" when it is at its own
-		// capacity, and "much later" when it cannot answer about this yet).
-		const next = answer.nextPollMs ?? 0;
-		if (next > 0) {
-			await pause(next / 1000, signal);
-			continue;
-		}
-		// AND A PACE OF OUR OWN WHENEVER THE PLACE DID NOT MOVE. This is not the case of a door that
-		// held the question; it is the case of one that answered at once - with nothing, or with
-		// events whose cursor is null or unchanged (src/source.ts tolerates both). Asking again at
-		// once would be a full-rate loop against the door, and no line would arrive any sooner for
-		// it. A held answer came back at the end of its hold, so nothing is added there either.
-		const advanced = answer.cursor !== null && answer.cursor !== sent;
-		const spent = answer.elapsedMs >= pacedMs * 0.9;
-		// WHEN A PACE IS NEEDED AT ALL, AND THE SECOND HALF IS THE WHOLE POINT: a door that answered
-		// AT ONCE WITH EVENTS and moved its cursor is the normal news path - asking again at once is
-		// what makes the NEXT line arrive in a fifth of a second, and the door holds the next question
-		// by itself. A pace there would put a whole hold in front of every second line (a reader's
-		// finding on the third cut of this line, 2026-12-25: it is the 13 s/18 s delay this commit
-		// came from, back on the path that produced the measured 0.23 s).
-		const needsPace = !advanced || fresh.length === 0;
-		if (needsPace) {
-			// A HOLD ALREADY SPENT IS NOT WAITED AGAIN (the same reader's finding: an earlier cut
-			// added a whole period on top of a door that had held its question and named no cursor).
-			const rest = spent ? 0 : (pacedMs - answer.elapsedMs) / 1000;
-			if (rest > 0) await pause(rest, signal);
-		}
-	}
+	return {
+		done: loop(),
+		/** These stand in the chat now. */
+		stands(events: readonly string[]) {
+			const at = open.findIndex((sent) => sent.brought.events.every((id) => events.includes(id)));
+			if (at >= 0) {
+				open.splice(at, 1);
+				if (open.length === 0) hooks.reached(handed);
+			}
+			untold = [...untold, ...events];
+			void tell().catch(() => undefined);
+		},
+	};
 }

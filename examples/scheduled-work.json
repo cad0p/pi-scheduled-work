@@ -1,22 +1,21 @@
 {
   "slice": "background.slice",
   "servers": {
-    "somewhere": {
-      "url": "https://example.invalid/where/the/door/answers/events",
+    "home": {
+      "url": "https://home.example.net/_pc/feed/agent/events",
       "headers": {
-        "x-some-token": "file:~/.config/some-tool/token"
+        "x-pc-feed-token": "file:~/.config/pc-channel/feed.token"
       }
     }
   },
   "triggers": [
     {
       "type": "event",
-      "server": "somewhere",
-      "event": "somewhere.line",
-      "name": "Somewhere",
-      "say": "Someone wrote in {name}, run the tool that reads it",
-      "hold": 20,
-      "repeatAfterMinutes": 5
+      "server": "home",
+      "event": "home-updates.line",
+      "name": "Home updates",
+      "owner": "Ana",
+      "answer": "Answer: pc-say --ack {id} \"...\""
     }
   ]
 }
