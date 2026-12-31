@@ -9,6 +9,20 @@ Start a pi agent **at a time**, **on a timer**, or because **something happened*
 
 Both work in a main session only, never in a subagent.
 
+## Install
+
+```sh
+pi install git:github.com/cad0p/pi-scheduled-work@v0.0.0-20261231.0
+```
+
+Then `/reload` in a chat that is open. The newest version stands under
+[Releases](https://github.com/cad0p/pi-scheduled-work/releases). `pi remove git:github.com/cad0p/pi-scheduled-work`
+takes it out again; cancel what is scheduled first.
+
+**Limit: not on npm.** npm has only `0.0.0`, an empty placeholder, so `npm:@cad0p/pi-scheduled-work` doesn't work.
+npm refuses what `release.yml` publishes, so each release has a red `publish` job. To mend it, the npm account's
+owner runs `npm trust github @cad0p/pi-scheduled-work --file release.yml --repository cad0p/pi-scheduled-work --allow-publish`.
+
 ## Schedules
 
 Say it in the chat: "every weekday at 8, look at the new issues", "when that pull request is merged,
