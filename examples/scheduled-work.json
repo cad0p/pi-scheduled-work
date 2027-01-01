@@ -5,7 +5,8 @@
       "url": "https://home.example.net/_pc/feed/agent/events",
       "headers": {
         "x-pc-feed-token": "file:~/.config/pc-channel/feed.token"
-      }
+      },
+      "owner": "Ana"
     }
   },
   "triggers": [
@@ -14,7 +15,6 @@
       "server": "home",
       "event": "home-updates.line",
       "name": "Home updates",
-      "owner": "Ana",
       "answer": "Answer: pc-say --ack {id} \"...\""
     }
   ]

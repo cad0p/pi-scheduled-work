@@ -5,11 +5,10 @@
  * The clock is not here (clock.mjs, run by systemd each minute): an open pi only takes what is due for its chat.
  */
 import { execFile } from "node:child_process";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { snapshotBackgroundWork, sessionIdentityForms } from "@cad0p/pi-background-work";
 import { Type } from "typebox";
 import { addJob, isDue, jobsIn, type Job, markLive, newestLive, onPath, removeJob, said, setTimer, stateOf, storeOf, takeDue, tick, type Trigger, wrongWith } from "./clock.mjs";
-import { agentDirectory } from "./config.js";
 import { EVENTS, ghHere, look, sentence } from "./github.mjs";
 
 const DUE_TYPE = "scheduled-work:due";
@@ -88,7 +87,7 @@ function endWhenStuck() {
 
 export function schedules(pi: ExtensionAPI) {
 	if (self.opened && !self.started) endWhenStuck();
-	const agentDir = agentDirectory();
+	const agentDir = getAgentDir();
 	const store = storeOf(agentDir);
 	let stop: (() => void) | undefined;
 	let how: "timer" | "none" | "here" = "none";
@@ -134,6 +133,7 @@ export function schedules(pi: ExtensionAPI) {
 			description:
 				"Start this chat's agent at a time, on a timer, or when something happened on GitHub. It works when pi is closed: the chat is opened for it, and a run missed while the computer was off comes once, late. " +
 				"Give a name, the prompt the agent gets then, and exactly one of at, every, cron or event. For a wait of minutes inside your current work use `timer`.",
+			promptSnippet: "Start this chat's agent later: at a time, on a timer, or when something happened on GitHub",
 			parameters: Type.Object({
 				name: Type.String({ minLength: 1, maxLength: 80, description: "A few words a person knows it by" }),
 				prompt: Type.String({ minLength: 1, maxLength: 8000, description: "What you are to do then. You have this chat's history" }),
@@ -182,6 +182,7 @@ export function schedules(pi: ExtensionAPI) {
 			name: "list_schedules",
 			label: "List schedules",
 			description: "What is scheduled: when each comes next, how often it ran, and what went wrong. This chat's, or with all every chat's on this computer.",
+			promptSnippet: "What is scheduled, and what went wrong",
 			parameters: Type.Object({ all: Type.Optional(Type.Boolean()) }),
 			execute: async (_id, { all }, _signal, _update, ctx) => {
 				const here = ctx.sessionManager.getSessionId();
@@ -193,6 +194,7 @@ export function schedules(pi: ExtensionAPI) {
 			name: "cancel_schedule",
 			label: "Cancel a schedule",
 			description: "Takes a schedule away by its id. It doesn't come again.",
+			promptSnippet: "Take a schedule away by its id",
 			parameters: Type.Object({ id: Type.String() }),
 			execute: async (_id, { id }, _signal, _update, ctx) => {
 				if (!/^[0-9a-f]{8}$/.test(id) || !removeJob(store, id)) throw new Error(`No schedule has the id ${id}.`);
@@ -253,7 +255,8 @@ export function schedules(pi: ExtensionAPI) {
 			tools(ctx);
 			const sessionId = ctx.sessionManager.getSessionId();
 			const unmark = markLive(store, sessionId, Date.now());
-			const take = setInterval(() => void deliver(ctx), TAKE_MS);
+			// A run without a screen (pi -p) ends with its own prompt, and what it took would end with it.
+			const take = ctx.hasUI ? setInterval(() => void deliver(ctx), TAKE_MS) : undefined;
 			// An update of the package can have moved what the timer runs, so the unit is looked at once here too.
 			void changed(ctx).catch((error: unknown) => ctx.ui.notify(`Schedules: the timer couldn't be set: ${said(error)}`, "warning"));
 			const own = setInterval(() => {
