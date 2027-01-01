@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`src/feed.mjs`**: one `events` question to a piercloud's feed over its agents' socket (the kernel names the caller,
+  so a slice's agent needs no token), and the three answers — answered, refused, dead — with the same meaning as
+  `src/source.ts`' over an address. Shared with Pi Roam's Automations plugin as `src/github.mjs` is.
 - **A project can have its own file**, `.pi/scheduled-work.json`, beside `<agent dir>/scheduled-work.json`; the two are
   put together as pi does it with `mcp.json`. It counts only in a trusted project, and it can't hold an address or name
   a file of yours: a server's `url` there is one variable, so no token goes where a cloned folder says.
