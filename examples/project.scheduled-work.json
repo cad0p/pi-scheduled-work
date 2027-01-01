@@ -13,7 +13,7 @@
       "server": "home",
       "event": "home-updates.line",
       "name": "Home updates",
-      "owner": "The owner",
+      "owner": "${HOME_FEED_OWNER?}",
       "answer": "Answer: pc-say --ack {id} \"...\""
     }
   ]
