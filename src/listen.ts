@@ -91,7 +91,10 @@ export function listening(pi: ExtensionAPI) {
 		const lines = config.owner === undefined ? [] : events.flatMap((event) => wordsIn(event) ?? []);
 		const news = events.length - lines.length;
 		const parts = lines.map((line) => framed(line, { ...config, owner: config.owner ?? "" }));
-		if (news > 0) parts.push(config.say.replaceAll("{name}", config.name));
+		// WHAT A PROJECT'S FILE SAYS IS SHOWN AS THAT FILE'S. A person's own file speaks in their chat; one that came with a
+		// folder says where it is, so a sentence in it can't read as the person's own (src/config.ts, src/words.mjs).
+		const own = config.say.replaceAll("{name}", config.name);
+		if (news > 0) parts.push(config.from === undefined ? own : `From ${config.from} in this project: ${own}`);
 		pi.sendMessage(
 			{
 				customType: lines.length > 0 ? WORDS_TYPE : NEWS_TYPE,

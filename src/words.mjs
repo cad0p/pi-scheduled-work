@@ -9,6 +9,9 @@
  *
  * NOTHING IN THE TEXT CAN LOOK LIKE THE FRAME. Every line of theirs starts with "> ", whatever breaks a line there, and
  * the title, which somebody else may have written, is one short line in quotes.
+ *
+ * A FRAME ALWAYS SAYS WHERE ITS TRIGGER CAME FROM when that is a project's file ("from .pi/scheduled-work.json in this
+ * project"), so a folder's file can never be the only thing that says who wrote.
  */
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -68,12 +71,14 @@ const clock = (at) => {
 
 /**
  * What the chat gets. `answer` is the configuration's own line about how to answer; {id} in it is the line's.
- * @param {Line} line @param {{ owner: string, name: string, answer?: string }} where
+ * `from` is the project's own file the trigger came from, when it came from one.
+ * @param {Line} line @param {{ owner: string, name: string, answer?: string, from?: string }} where
  */
-export function framed(line, { owner, name, answer }) {
+export function framed(line, { owner, name, answer, from }) {
 	const under = line.under === undefined ? "" : `, in answer to ${line.under.own ? "their own entry" : "an agent's entry"} ${line.under.id}, ${JSON.stringify(line.under.title)}`;
+	const there = from === undefined ? "" : `, from ${from} in this project`;
 	return [
-		`${owner} wrote in ${name}${clock(line.at)} (entry ${line.id}${under}):`,
+		`${owner} wrote in ${name}${clock(line.at)} (entry ${line.id}${under}${there}):`,
 		...line.text.split("\n").map((one) => `> ${one}`),
 		...(line.cut ? ["The rest is cut off here."] : []),
 		...(answer === undefined ? [] : [answer.replaceAll("{id}", line.id)]),

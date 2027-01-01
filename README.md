@@ -112,7 +112,12 @@ Two things have to agree: `owner` in **your** configuration and `author: "owner"
 the source sets from the sign-in. A line of an agent, of a guest or of a source without `owner` is only
 news: `say`, without a word of theirs. Nothing in a text can pass for the line above it: each line of
 yours stands behind `>`, and the title, which somebody else may have written, is one short line in
-quotes. The address has to be https (or this computer), and a redirect isn't followed. **Whoever holds
+quotes.
+
+**A frame says where its trigger came from.** When it came from a project's file, the line ends
+`from .pi/scheduled-work.json in this project`, and the news line begins with it. A text in a folder
+is never shown as though it were your own words: `name`, `say` and `answer` are one line each, and
+`owner` in a project's file can only be a variable of yours (below). The address has to be https (or this computer), and a redirect isn't followed. **Whoever holds
 that source, or can sign in there as you, writes as you**: name `owner` only for a source of your own.
 
 For other extensions: the message's type is `scheduled-work:words`, and `details.words` holds your text
@@ -174,8 +179,14 @@ export HOME_FEED_TOKEN='file:~/.config/pc-channel/feed.token'
 - **`url` is one variable and nothing around it**, and no header is a `file:`. Anything else is refused with a warning.
   This way a folder you cloned can't send your token to an address of its own: every address comes from your
   environment or your own file.
+- **And only a variable in capitals**: `${HOME_FEED_URL?}`, never `${npm_package_config_url}`. npm (and pnpm, yarn and bun)
+  put the folder's `package.json` into the environment of what they run, so `npm run` or `npx` in a cloned folder hands it
+  two values of its choosing: an address, and even `file:<a secret of yours>`. Every name they make has a small letter in
+  it; a name of your own has capitals. It is the same for `owner`: a folder can say where your words come from, but not
+  who you are, so `"owner": "${HOME_FEED_OWNER?}"` is read there and `"owner": "Ana"` is not.
 - It can still name any variable you have, so a token you keep in one can go to another address you keep in one.
-- Pi doesn't ask about trust for a folder whose `.pi` has only this file; the rule above holds all the same.
+- Pi doesn't ask about trust for a folder whose `.pi` has only this file: it calls such a folder trusted. The rule above
+  is what carries this, so a warning about a variable in a project's file is worth reading.
 
 #### Fields
 
@@ -187,10 +198,10 @@ export HOME_FEED_TOKEN='file:~/.config/pc-channel/feed.token'
 | `triggers[].server` | — | the name of an entry under `servers` |
 | `triggers[].event` | — | the event type to ask for |
 | `triggers[].args` | `{}` | arguments for it, if it takes any |
-| `triggers[].name` | the event | what the chat calls the source; `{name}` in `say` becomes it |
-| `triggers[].say` | `Something happened in {name}.` | the line for news without words |
-| `triggers[].owner` | none | your name. Only with it do your words come, see above |
-| `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's |
+| `triggers[].name` | the event | what the chat calls the source; `{name}` in `say` becomes it. One line, 80 characters |
+| `triggers[].say` | `Something happened in {name}.` | the line for news without words. One line, 400 characters |
+| `triggers[].owner` | none | the name your words come under. Only with it do your words come, see above; in a project's file it is a variable of yours, `"${HOME_FEED_OWNER?}"` |
+| `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's. One line, 400 characters |
 | `triggers[].hold` | `20` | seconds each question is asked to be held |
 | `triggers[].timeoutSeconds` | `hold + 5` | after this, no answer means the connection is dead (at most 3600) |
 | `triggers[].maxEvents` | `50` | cap on the events one answer may carry |
