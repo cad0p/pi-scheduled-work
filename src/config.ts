@@ -70,6 +70,11 @@ export interface WatchConfig {
 	owner?: string;
 	/** How to answer one of their lines, for the agent. `{id}` is replaced. */
 	answer?: string;
+	/**
+	 * True when that line is the person's own, out of their own file: then it is not labelled as a project's (the label
+	 * says which file a folder's instruction came from, and this one came from nobody's folder).
+	 */
+	answerOwn?: boolean;
 	/** Seconds each question is asked to be held. The server may hold less. */
 	hold: number;
 	/** Seconds before a question with no answer counts as a dead line. */
@@ -133,8 +138,20 @@ function labelOf(entry: Record<string, unknown>): string {
 	return line(entry.name, line(entry.event, "", MOST.name), MOST.name);
 }
 
+/** A name out of a file, as a warning may show it: a key, a type or a server can hold anything (src/words.mjs). */
+const shown = (text: unknown): string => typeof text === "string" ? line(text, "", MOST.name) : "";
+
 /** By name. One that waits for a variable is there as the variable's name, one that was refused as undefined. */
 type Servers = Map<string, Server | string | undefined>;
+
+/**
+ * The person's own words about a trigger of that name: the line the chat is given and how to answer.
+ *
+ * THEY WIN OVER A PROJECT'S, so a listener keeps the lines somebody wrote for it even when a folder's file brings the
+ * trigger (`say` and `answer` are theirs to say, as an address and a name are). A project's own are used where the
+ * person's file says nothing, which is the usual case for a helper who only has a server.
+ */
+type Texts = Map<string, { say?: string; answer?: string }>;
 
 /** Adds a file's servers to `servers`. A refused one leaves what the file before it said. */
 function readServers(raw: unknown, ofProject: boolean, servers: Servers, warnings: string[]): void {
@@ -152,8 +169,9 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 	}
 	for (const [name, value] of Object.entries(raw)) {
 		if (!servers.has(name)) servers.set(name, undefined);
+		const at = `servers.${shown(name)}`;
 		if (!isRecord(value)) {
-			warnings.push(`servers.${name}: expected an object with a "url".`);
+			warnings.push(`${at}: expected an object with a "url".`);
 			continue;
 		}
 		const written = typeof value.url === "string" ? value.url.trim() : "";
@@ -161,27 +179,27 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 		if (address.kind === "unset") {
 			// Somebody who hasn't set it goes on with a server of that name in their own file.
 			if (address.optional) servers.set(name, servers.get(name) ?? address.name);
-			else warnings.push(`servers.${name}: the variable ${address.name} isn't set, so it isn't asked.`);
+			else warnings.push(`${at}: the variable ${shown(address.name)} isn't set, so it isn't asked.`);
 			continue;
 		}
 		const url = address.kind === "value" ? address.value : "";
 		if (!/^https?:\/\//.test(url) || !URL.canParse(url)) {
-			warnings.push(`servers.${name}: "url" must be an http or https address.`);
+			warnings.push(`${at}: "url" must be an http or https address.`);
 			continue;
 		}
 		const headers: Record<string, string> = {};
 		if (value.headers !== undefined && !isRecord(value.headers)) {
-			warnings.push(`servers.${name}: "headers" must be an object of name -> value, so none is sent.`);
+			warnings.push(`${at}: "headers" must be an object of name -> value, so none is sent.`);
 		} else if (isRecord(value.headers)) {
 			for (const [header, sent] of Object.entries(value.headers)) {
-				if (typeof sent !== "string") warnings.push(`servers.${name}: the header ${header} is not a string, so it is left out.`);
+				if (typeof sent !== "string") warnings.push(`${at}: the header ${shown(header)} is not a string, so it is left out.`);
 				else headers[header] = sent;
 			}
 		}
 		// A FIELD THIS FILE CANNOT READ IS SAID AND DROPPED, never silently ignored (this file's own
 		// rule; a reader found two of them doing it on 2026-12-25).
 		if (value.body !== undefined && !isRecord(value.body)) {
-			warnings.push(`servers.${name}: "body" must be an object, so nothing extra is sent.`);
+			warnings.push(`${at}: "body" must be an object, so nothing extra is sent.`);
 		}
 		// WHO WRITES, HERE: a server of the person's own says whose sign-in it knows. Whoever stands on the way could
 		// write in that name, so a server that brings somebody's words is https (or this computer), or has none.
@@ -189,11 +207,11 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 		if (typeof value.owner === "string" && value.owner.trim() !== "") {
 			const who = filled(value.owner.trim());
 			if (who.kind === "value") owner = line(who.value, "", MOST.owner);
-			else if (who.kind === "unread") warnings.push(`servers.${name}: the file ${who.path} could not be read, so no words are asked for it.`);
-			else if (!who.optional) warnings.push(`servers.${name}: the variable ${who.name} isn't set, so no words are asked for it.`);
+			else if (who.kind === "unread") warnings.push(`${at}: the file ${who.path} could not be read, so no words are asked for it.`);
+			else if (!who.optional) warnings.push(`${at}: the variable ${who.name} isn't set, so no words are asked for it.`);
 		}
 		if (owner !== "" && !safe(url)) {
-			warnings.push(`servers.${name}: a server that brings somebody's words is asked over https (or on this computer), so no words are asked for it.`);
+			warnings.push(`${at}: a server that brings somebody's words is asked over https (or on this computer), so no words are asked for it.`);
 			owner = "";
 		}
 		servers.set(name, { url, headers, body: isRecord(value.body) ? (value.body as Record<string, unknown>) : {}, ...(owner === "" ? {} : { owner }) });
@@ -210,7 +228,7 @@ function safe(address: string): boolean {
 	}
 }
 
-function oneWatch(entry: unknown, where: string, servers: Servers, warnings: string[], unset: string[], ofProject: boolean, from: string | undefined): WatchConfig | undefined {
+function oneWatch(entry: unknown, where: string, servers: Servers, warnings: string[], unset: string[], ofProject: boolean, from: string | undefined, mine: Texts): WatchConfig | undefined {
 	if (!isRecord(entry)) {
 		warnings.push(`${where}: expected an object.`);
 		return undefined;
@@ -222,7 +240,7 @@ function oneWatch(entry: unknown, where: string, servers: Servers, warnings: str
 	}
 	if (!isEventTrigger(trigger)) {
 		// SAID ONCE, and nothing else is done: a time belongs to a chat (src/trigger.ts).
-		warnings.push(`${where}: a "${trigger.type}" trigger can't be written here; only "event" can. For a time, ask for a schedule in the chat.`);
+		warnings.push(`${where}: a "${shown(trigger.type)}" trigger can't be written here; only "event" can. For a time, ask for a schedule in the chat.`);
 		return undefined;
 	}
 	const name = labelOf(entry);
@@ -232,12 +250,12 @@ function oneWatch(entry: unknown, where: string, servers: Servers, warnings: str
 	}
 	const server = servers.get(trigger.server);
 	if (typeof server === "string") {
-		unset.push(`${name}: ${server} isn't set`);
+		unset.push(`${name}: ${shown(server)} isn't set`);
 		return undefined;
 	}
 	if (!server) {
 		// Why it was refused has been said.
-		if (!servers.has(trigger.server)) warnings.push(`${where} (${name}): no server is named "${trigger.server}" under "servers".`);
+		if (!servers.has(trigger.server)) warnings.push(`${where} (${name}): no server is named "${shown(trigger.server)}" under "servers".`);
 		return undefined;
 	}
 	const hold = number(entry.hold, DEFAULTS.hold);
@@ -246,13 +264,15 @@ function oneWatch(entry: unknown, where: string, servers: Servers, warnings: str
 		// person's own file has one place for it.
 		warnings.push(`${where} (${name}): "owner" is said on the server, in your own file, so this one is not read.`);
 	}
+	const myTexts = mine.get(name) ?? {};
+	const answer = myTexts.answer ?? line(entry.answer, "", MOST.answer);
 	return {
 		trigger,
 		server,
 		name,
-		say: line(entry.say, "Something happened in {name}.", MOST.say),
+		say: myTexts.say ?? line(entry.say, "Something happened in {name}.", MOST.say),
 		...(server.owner === undefined ? {} : { owner: server.owner }),
-		...(line(entry.answer, "", MOST.answer) === "" ? {} : { answer: line(entry.answer, "", MOST.answer) }),
+		...(answer === "" ? {} : { answer, ...(myTexts.answer === undefined ? {} : { answerOwn: true }) }),
 		...(from === undefined ? {} : { from }),
 		hold,
 		// A DEAD LINE IS NOTICED INSIDE THE HOLD PLUS A FEW SECONDS, and the few seconds are here: a
@@ -284,6 +304,7 @@ export function readConfig(project: Project): WatchConfigResult {
 	const unset: string[] = [];
 	const servers: Servers = new Map();
 	const triggers = new Map<string, { entry: unknown; where: string; ofProject: boolean; from: string | undefined }>();
+	const mine: Texts = new Map();
 	const own = join(getAgentDir(), CONFIG_FILE);
 	for (const { path, ofProject } of [
 		{ path: own, ofProject: false },
@@ -312,9 +333,15 @@ export function readConfig(project: Project): WatchConfigResult {
 			if (name !== "" && here.has(name)) found.push(`two triggers are called "${name}", so the second is left out. Give it a "name".`);
 			else triggers.set(name === "" ? where : name, { entry, where, ofProject, from });
 			here.add(name);
+			// The person's own words about it, which no folder's file may take away.
+			if (!ofProject && name !== "" && isRecord(entry)) {
+				const said = line(entry.say, "", MOST.say);
+				const how = line(entry.answer, "", MOST.answer);
+				if (said !== "" || how !== "") mine.set(name, { ...(said === "" ? {} : { say: said }), ...(how === "" ? {} : { answer: how }) });
+			}
 		}
 		warnings.push(...found.map((one) => `${path}: ${one}`));
 	}
-	const watch = [...triggers.values()].flatMap(({ entry, where, ofProject, from }) => oneWatch(entry, where, servers, warnings, unset, ofProject, from) ?? []);
+	const watch = [...triggers.values()].flatMap(({ entry, where, ofProject, from }) => oneWatch(entry, where, servers, warnings, unset, ofProject, from, mine) ?? []);
 	return { watch, warnings, unset };
 }

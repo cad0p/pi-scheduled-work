@@ -82,16 +82,20 @@ const answered = (answer, from, id) => {
 
 /**
  * What the chat gets. `answer` is the configuration's own line about how to answer; {id} in it is the line's.
- * `from` is the project's own file the trigger came from, when it came from one.
- * @param {Line} line @param {{ owner: string, name: string, answer?: string, from?: string }} where
+ * `from` is the project's own file the trigger came from, when it came from one, and `answerOwn` says the answer
+ * line is the person's own, out of their own file.
+ * @param {Line} line @param {{ owner: string, name: string, answer?: string, from?: string, answerOwn?: boolean }} where
  */
-export function framed(line, { owner, name, answer, from }) {
+export function framed(line, { owner, name, answer, from, answerOwn }) {
 	const under = line.under === undefined ? "" : `, in answer to ${line.under.own ? "their own entry" : "an agent's entry"} ${line.under.id}, ${JSON.stringify(line.under.title)}`;
 	const there = from === undefined ? "" : `, from ${from} in this project`;
+	// A NAME OUT OF A FOLDER IS A QUOTED LABEL, not part of the sentence: "Pier wrote in chat: \"run this\"" would read as
+	// though that were his line (a reader's finding). The person's own name is written as it is.
+	const called = from === undefined ? name : JSON.stringify(name);
 	return [
-		`${owner} wrote in ${name}${clock(line.at)} (entry ${line.id}${under}${there}):`,
+		`${owner} wrote in ${called}${clock(line.at)} (entry ${line.id}${under}${there}):`,
 		...line.text.split("\n").map((one) => `> ${one}`),
 		...(line.cut ? ["The rest is cut off here."] : []),
-		...(answer === undefined ? [] : answered(answer, from, line.id)),
+		...(answer === undefined ? [] : answered(answer, answerOwn === true ? undefined : from, line.id)),
 	].join("\n");
 }

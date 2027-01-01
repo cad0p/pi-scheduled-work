@@ -37,6 +37,9 @@ interface Reached {
 	from: Record<string, EventCursor>;
 }
 
+/** What the chat calls a source, in a line it shows: a folder's name is quoted, as the frame quotes it (src/words.mjs). */
+const called = (name: string, from: string | undefined) => (from === undefined ? name : JSON.stringify(name));
+
 /** Why there is nothing to listen to: what waits for a variable, else the warnings, else no file names anything. */
 const nothing = (unset: string[], warnings: string[]) =>
 	unset.length > 0 ? `Nothing to listen to: ${unset.join("; ")}.` : warnings.length > 0 ? "Nothing to listen to." : "Nothing to listen to: no scheduled-work.json names anything.";
@@ -129,7 +132,8 @@ export function listening(pi: ExtensionAPI) {
 		};
 		const away = new Set<string>();
 		const status = () => {
-			const names = sources.map(({ name }) => (away.has(name) ? `${name} (no answer)` : name)).join(", ");
+			// A name out of a folder is a quoted label wherever it is shown, as in the frame (src/words.mjs).
+			const names = sources.map(({ name, from }) => (away.has(name) ? `${called(name, from)} (no answer)` : called(name, from))).join(", ");
 			ctx.ui.setStatus(STATUS, `listening: ${names}`);
 		};
 		const running = sources.map((config) =>
@@ -204,7 +208,7 @@ export function listening(pi: ExtensionAPI) {
 						put(path, { sessionId: ctx.sessionManager.getSessionId(), at });
 					}
 					begin(ctx);
-					const where = sources.map(({ name, server }) => `${name} (${new URL(server.url).host})`).join(", ");
+					const where = sources.map(({ name, server, from }) => `${called(name, from)} (${new URL(server.url).host})`).join(", ");
 					ctx.ui.notify([`This chat listens to ${where}, also after a restart. Stop it with /listen off.`, ...unset.map((one) => `Not to ${one}.`)].join("\n"), "info");
 				},
 			});

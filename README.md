@@ -172,14 +172,14 @@ no token and no name: it says what to watch, and **one of your own servers** doe
 }
 ```
 
-and each person has, in their own file, the server it names:
+**A helper writes this once in their own `~/.pi/agent/scheduled-work.json`** - where their feed is, where their token
+is, and the name lines are shown under - and then types `/listen`:
 
 ```json
-"home": {
-  "url": "https://home.example.net/_pc/feed/agent/events",
-  "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" },
-  "owner": "Ana"
-}
+{ "servers": { "home": {
+    "url": "https://home.<alias>.piercloud.net/_pc/feed/agent/events",
+    "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" },
+    "owner": "Their Name" } } }
 ```
 
 - **A `servers` block in a project's file is refused with a warning**, and so is `owner` on its trigger. Why is worth
@@ -187,6 +187,8 @@ and each person has, in their own file, the server it names:
   starts pi decides the environment, and npm, pnpm, yarn and bun put the folder's `package.json` and `.npmrc` into it
   (`npm run` there can set any variable it likes, including `npm_package_config_url` and even `EDITOR`). So an address
   and a name come from a file no folder can write.
+- **`say` and `answer` are yours to say.** A trigger of your own file with the same name keeps them: a project's
+  file brings the trigger, yours brings the lines for it, and the same event still comes once.
 - **Not set is no mistake.** A server of yours that waits for a variable that isn't set leaves its trigger quiet, and
   `/listen` says which variable it waits for. Nothing is asked until somebody types `/listen`.
 - Pi doesn't ask about trust for a folder whose `.pi` has only this file: it calls such a folder trusted. That is why the
@@ -203,10 +205,10 @@ and each person has, in their own file, the server it names:
 | `triggers[].event` | — | the event type to ask for |
 | `triggers[].args` | `{}` | arguments for it, if it takes any |
 | `triggers[].name` | the event | what the chat calls the source; `{name}` in `say` becomes it. One line, 80 characters |
-| `triggers[].say` | `Something happened in {name}.` | the line for news without words. One line, 400 characters |
+| `triggers[].say` | `Something happened in {name}.` | the line for news without words. One line, 400 characters; your own file's wins over a project's |
 | `servers[].owner` | none | the name your words come under, one line. Only with it do your words come, see above; it is read only in your own file, and a server that brings somebody's words is https (or this computer) |
 | `triggers[].owner` | none | not read any more: say it on the server. A file that still has one is told so and its words don't come |
-| `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's. One line, 400 characters |
+| `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's. One line, 400 characters, and your own file's wins over a project's; one out of a project's file is labelled with that file |
 | `triggers[].hold` | `20` | seconds each question is asked to be held |
 | `triggers[].timeoutSeconds` | `hold + 5` | after this, no answer means the connection is dead (at most 3600) |
 | `triggers[].maxEvents` | `50` | cap on the events one answer may carry |
