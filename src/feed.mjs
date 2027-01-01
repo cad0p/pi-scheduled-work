@@ -23,7 +23,11 @@
  */
 import { request } from "node:http";
 
-/** @typedef {import("./events.js").EventOccurrence} Occurrence */
+/**
+ * One occurrence, in the events extension's own shape (src/events.ts is the copy this package reads; a server that only
+ * carries this file does not have it, so the three fields are written out here too).
+ * @typedef {{eventId: string, name: string, timestamp: string, data: {[key: string]: unknown}, cursor?: string}} Occurrence
+ */
 
 /**
  * @typedef {object} Answered
@@ -55,6 +59,20 @@ export const EVENT_NAME = "home-updates.line";
 const TRANSIENT = new Set([401, 403, 408, 425, 429]);
 /** A body past this is not an answer this package will hold in memory. The door bounds its own at 50 events. */
 const MOST_BYTES = 8 * 1024 * 1024;
+
+/** What nobody sees, and what turns a line around (as src/config.ts and src/words.mjs). */
+const UNSEEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}]/gu;
+
+/**
+ * What a door says, as a line a chat may show: one line, short, and nothing that could turn the screen around. A door's
+ * own sentence is somebody else's text (a reader's finding on 2026-01-01: 5033 characters, a newline and a bidi mark
+ * reached the chat's notice through `why`).
+ * @param {unknown} text @param {string} fallback
+ */
+const trouble = (text, fallback) => {
+	const said = typeof text === "string" ? text.replace(UNSEEN, "").replace(/\s+/g, " ").trim() : "";
+	return said === "" ? fallback : said.slice(0, 300);
+};
 
 /** @param {unknown} value @param {number} fallback */
 const count = (value, fallback) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback);
@@ -107,31 +125,69 @@ export function ask(where, cursor = null, signal, asks = {}) {
 	};
 	const said = JSON.stringify(body);
 	const startedAt = Date.now();
-	// A question is never open longer than its hold plus a few seconds: a door that held and then died must not keep the
-	// caller's next question behind it. The ceiling is the one src/config.ts clamps to, and for the same reason:
-	// AbortSignal.timeout throws outside those bounds.
+	// A DEADLINE, NOT A SOCKET IDLE TIMEOUT (a reader's finding, 2026-01-01): Node's `timeout` only fires on silence, so
+	// a door that writes one byte every few seconds kept the caller's question open for ever. This ends the question at
+	// hold plus a few seconds, whatever the door is doing, and the ceiling is the hour src/config.ts clamps to.
 	const timeoutSeconds = Math.max(1, Math.min(where.timeoutSeconds ?? hold + 10, 3600));
 
 	return new Promise((resolve) => {
 		/** @type {import("node:http").ClientRequest} */
 		let asked;
 		let settled = false;
+		/** @type {NodeJS.Timeout | undefined} */
+		let deadline;
+		/** @type {(() => void) | undefined} */
+		let aborted;
 		/** @param {Answer} answer */
 		const end = (answer) => {
 			if (settled) return;
 			settled = true;
+			clearTimeout(deadline);
+			if (aborted !== undefined) signal?.removeEventListener("abort", aborted);
 			asked?.destroy();
 			resolve(answer);
 		};
+		deadline = setTimeout(() => end({ kind: "dead", why: `no answer in ${timeoutSeconds}s (the line is dead)` }), timeoutSeconds * 1000);
+		deadline.unref?.();
 		asked = request(
 			{
 				socketPath: where.door,
 				path: "/events",
 				method: "POST",
 				headers: { "content-type": "application/json", "content-length": Buffer.byteLength(said), ...(where.headers ?? {}) },
-				timeout: timeoutSeconds * 1000,
 			},
 			(answer) => {
+				// THE STATUS IS THE ANSWER, and a 4xx is believed before its body is read (a reader's finding, 2026-01-01:
+				// an empty or foreign 404 body became "dead", so the one case a refusal exists for never fired). A door's own
+				// sentence is used when it is there, and one short line either way.
+				const status = answer.statusCode ?? 0;
+				if (status >= 400 && status < 600) {
+					/** @type {Buffer[]} */
+					const said = [];
+					let size = 0;
+					const decide = () => {
+						/** @type {any} */
+						let parsed;
+						try {
+							parsed = JSON.parse(Buffer.concat(said).toString("utf8"));
+						} catch {
+							parsed = undefined;
+						}
+						const why = trouble(parsed?.error, `the door answered ${status}`);
+						// A 408, a 425, a 429 and a refused credential say nothing about whether this door holds the question.
+						if (TRANSIENT.has(status)) end({ kind: "dead", why, credential: status === 401 || status === 403 });
+						else if (status >= 500) end({ kind: "dead", why });
+						else end({ kind: "refused", why });
+					};
+					answer.on("data", (part) => {
+						size += part.length;
+						if (size > 64 * 1024) answer.destroy();
+						else said.push(part);
+					});
+					answer.on("error", decide);
+					answer.on("end", decide);
+					return;
+				}
 				/** @type {Buffer[]} */
 				const parts = [];
 				let size = 0;
@@ -150,17 +206,6 @@ export function ask(where, cursor = null, signal, asks = {}) {
 						end({ kind: "dead", why: "the answer is not JSON" });
 						return;
 					}
-					const status = answer.statusCode ?? 0;
-					if (status >= 400 && status < 500) {
-						const why = typeof parsed?.error === "string" ? parsed.error : `the door answered ${status}`;
-						// A 408, a 425 and a 429 are a bad moment and not a refusal, exactly as over an address.
-						end(TRANSIENT.has(status) ? { kind: "dead", why } : { kind: "refused", why });
-						return;
-					}
-					if (status !== 200) {
-						end({ kind: "dead", why: `the door answered ${status}` });
-						return;
-					}
 					if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 						end({ kind: "dead", why: "the answer is not a JSON object" });
 						return;
@@ -169,7 +214,7 @@ export function ask(where, cursor = null, signal, asks = {}) {
 					const events = Array.isArray(parsed.events) ? parsed.events.map(oneEvent).filter((/** @type {Occurrence | undefined} */ one) => one !== undefined) : [];
 					end({
 						kind: "answered",
-						events: /** @type {Occurrence[]} */ (events),
+						events,
 						// An answer that names no cursor leaves the caller where it was: the cursor in the result REPLACES
 						// the one that was sent, and an absent one is not a place this package may invent.
 						cursor: typeof parsed.cursor === "string" ? parsed.cursor : cursor,
@@ -181,64 +226,15 @@ export function ask(where, cursor = null, signal, asks = {}) {
 				});
 			},
 		);
-		asked.on("timeout", () => end({ kind: "dead", why: `no answer in ${timeoutSeconds}s (the line is dead)` }));
 		asked.on("error", (error) => {
 			const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-			end({ kind: "dead", why: code === "ENOENT" || code === "ECONNREFUSED" ? "the feed's door for agents is not there" : error instanceof Error ? error.message : String(error) });
+			end({ kind: "dead", why: code === "ENOENT" || code === "ECONNREFUSED" ? "the feed's door for agents is not there" : trouble(error instanceof Error ? error.message : String(error), "the question could not be sent") });
 		});
 		if (signal) {
-			if (signal.aborted) end({ kind: "dead", why: "the session closed" });
-			else signal.addEventListener("abort", () => end({ kind: "dead", why: "the session closed" }), { once: true });
+			aborted = () => end({ kind: "dead", why: "the session closed" });
+			if (signal.aborted) aborted();
+			else signal.addEventListener("abort", aborted, { once: true });
 		}
 		asked.end(said);
-	});
-}
-
-
-/**
- * The names this door knows the person by (a `health` read). Empty when it does not answer: a caller then says what it
- * can without a name, and asks again later.
- *
- * @param {string} door
- * @param {AbortSignal} [signal]
- * @returns {Promise<string[]>}
- */
-export function names(door, signal) {
-	return new Promise((resolve) => {
-		let settled = false;
-		/** @param {string[]} answer */
-		const end = (answer) => {
-			if (settled) return;
-			settled = true;
-			asked?.destroy();
-			resolve(answer);
-		};
-		const asked = request({ socketPath: door, path: "/health", method: "GET", timeout: 10_000 }, (answer) => {
-			/** @type {Buffer[]} */
-			const parts = [];
-			let size = 0;
-			answer.on("data", (part) => {
-				size += part.length;
-				if (size > MOST_BYTES) end([]);
-				else parts.push(part);
-			});
-			answer.on("error", () => end([]));
-			answer.on("end", () => {
-				try {
-					const said = JSON.parse(Buffer.concat(parts).toString("utf8"));
-					const his = said?.hisNames;
-					end(Array.isArray(his) ? his.filter((one) => typeof one === "string" && one.trim() !== "") : []);
-				} catch {
-					end([]);
-				}
-			});
-		});
-		asked.on("timeout", () => end([]));
-		asked.on("error", () => end([]));
-		if (signal) {
-			if (signal.aborted) end([]);
-			else signal.addEventListener("abort", () => end([]), { once: true });
-		}
-		asked.end();
 	});
 }
