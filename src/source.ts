@@ -56,6 +56,12 @@ function oneEvent(raw: unknown): EventOccurrence | undefined {
 	};
 }
 
+/**
+ * A fetch error, with any credential taken out of it. An address may carry one ("http://user:password@..."), and fetch
+ * says the whole address back in refusing it; that message is shown in the chat and kept in its file.
+ */
+const withoutCredential = (text: string) => text.replace(/\/\/[^\s/@]*@/g, "//…@");
+
 /** Answers that say nothing about whether this address holds questions. */
 const TRANSIENT = new Set([401, 403, 408, 425, 429]);
 
@@ -103,7 +109,7 @@ export async function poll(config: WatchConfig, cursor: EventCursor, signal: Abo
 		});
 	} catch (error) {
 		if (signal.aborted) return { kind: "dead", why: "the session closed" };
-		const why = error instanceof Error ? error.message : String(error);
+		const why = withoutCredential(error instanceof Error ? error.message : String(error));
 		return { kind: "dead", why: asked.aborted ? `no answer in ${config.timeoutSeconds}s (the line is dead)` : why };
 	}
 	if (TRANSIENT.has(response.status)) {
