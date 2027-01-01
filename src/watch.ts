@@ -18,6 +18,7 @@
 import type { WatchConfig } from "./config.js";
 import type { EventCursor, EventOccurrence } from "./events.js";
 import { poll } from "./source.js";
+import { named } from "./words.mjs";
 
 /** What a message in the chat keeps of the events it brought: enough to go on from there. */
 export interface Brought {
@@ -138,12 +139,12 @@ export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, sign
 			if (answer.kind === "refused") {
 				// This address answers no events/poll: no retry, and said once, so that a person knows why nothing comes.
 				hooks.answers(false);
-				hooks.notice(`${config.name}: ${answer.why}. Nothing is being listened to.`);
+				hooks.notice(`${named(config.name, config.from)}: ${answer.why}. Nothing is being listened to.`);
 				return;
 			}
 			if (answer.kind === "dead") {
 				if (answer.credential && !refused) {
-					hooks.notice(`${config.name}: ${answer.why}. Asking again every fifteen seconds.`);
+					hooks.notice(`${named(config.name, config.from)}: ${answer.why}. Asking again every fifteen seconds.`);
 					refused = true;
 				}
 				failures += 1;
@@ -155,7 +156,7 @@ export function watch(config: WatchConfig, hooks: WatchHooks, place: Place, sign
 			refused = false;
 			hooks.answers(true);
 			if (answer.truncated && !truncated) {
-				hooks.notice(`${config.name}: the server says some events were skipped (truncated), so something may not have been said.`);
+				hooks.notice(`${named(config.name, config.from)}: the server says some events were skipped (truncated), so something may not have been said.`);
 				truncated = true;
 			}
 			// Another chat can have taken over while the question was held: what came is that chat's.

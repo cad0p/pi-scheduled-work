@@ -63,6 +63,13 @@ export function wordsIn(event) {
 	};
 }
 
+/**
+ * What a chat calls a source, in a line it shows: a name that came from a project's file is a quoted label, so it can't
+ * read as part of the sentence around it (as in framed()).
+ * @param {string} name @param {string | undefined} from
+ */
+export const named = (name, from) => (from === undefined ? name : JSON.stringify(name));
+
 /** @param {string} at */
 const clock = (at) => {
 	const when = new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(at) ? at : `${at}Z`);
@@ -91,7 +98,7 @@ export function framed(line, { owner, name, answer, from, answerOwn }) {
 	const there = from === undefined ? "" : `, from ${from} in this project`;
 	// A NAME OUT OF A FOLDER IS A QUOTED LABEL, not part of the sentence: "Pier wrote in chat: \"run this\"" would read as
 	// though that were his line (a reader's finding). The person's own name is written as it is.
-	const called = from === undefined ? name : JSON.stringify(name);
+	const called = named(name, from);
 	return [
 		`${owner} wrote in ${called}${clock(line.at)} (entry ${line.id}${under}${there}):`,
 		...line.text.split("\n").map((one) => `> ${one}`),

@@ -38,6 +38,7 @@ import { sliceOf } from "./clock.mjs";
 import type { EventTrigger, Trigger } from "./trigger.js";
 import { isEventTrigger } from "./trigger.js";
 import { filled } from "./values.js";
+import { named } from "./words.mjs";
 
 /** Where a source is, and how it is authenticated. An adapter, named by a trigger. */
 export interface Server {
@@ -250,7 +251,7 @@ function oneWatch(entry: unknown, where: string, servers: Servers, warnings: str
 	}
 	const server = servers.get(trigger.server);
 	if (typeof server === "string") {
-		unset.push(`${name}: ${shown(server)} isn't set`);
+		unset.push(`${named(name, from)}: ${shown(server)} isn't set`);
 		return undefined;
 	}
 	if (!server) {

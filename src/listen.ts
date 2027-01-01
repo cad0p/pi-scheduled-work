@@ -14,7 +14,15 @@ import { newestLive, storeOf } from "./clock.mjs";
 import { readConfig, type WatchConfig } from "./config.js";
 import type { EventCursor, EventOccurrence } from "./events.js";
 import { watch, type Brought, type Place } from "./watch.js";
-import { framed, wordsIn } from "./words.mjs";
+import { framed, named, wordsIn } from "./words.mjs";
+
+/**
+ * What nobody sees and what turns a terminal around. A notice is shown as it is written, and the words in one can come
+ * out of a file - a warning about a folder's JSON carries a piece of that file - so the control and bidi characters are
+ * taken out once, here, for every notice (a reader's finding: an OSC 52 in a broken file reached the clipboard).
+ */
+const UNSEEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}]/gu;
+const clean = (text: string): string => text.replace(UNSEEN, "");
 
 /** News without words. */
 export const NEWS_TYPE = "scheduled-work:news";
@@ -38,7 +46,7 @@ interface Reached {
 }
 
 /** What the chat calls a source, in a line it shows: a folder's name is quoted, as the frame quotes it (src/words.mjs). */
-const called = (name: string, from: string | undefined) => (from === undefined ? name : JSON.stringify(name));
+const called = named;
 
 /** Why there is nothing to listen to: what waits for a variable, else the warnings, else no file names anything. */
 const nothing = (unset: string[], warnings: string[]) =>
@@ -76,8 +84,9 @@ export function listening(pi: ExtensionAPI) {
 	};
 
 	const notice = (ctx: ExtensionContext, what: string) => {
-		pi.appendEntry(NOTICE_TYPE, { at: new Date().toISOString(), what });
-		ctx.ui.notify(what, "warning");
+		const said = clean(what);
+		pi.appendEntry(NOTICE_TYPE, { at: new Date().toISOString(), what: said });
+		ctx.ui.notify(said, "warning");
 	};
 
 	/** What this chat has of one source since it began to listen, and where it goes on. */
@@ -159,7 +168,10 @@ export function listening(pi: ExtensionAPI) {
 		);
 		for (const [at, one] of running.entries())
 			void one.done.catch((error: unknown) => {
-				if (!ended.signal.aborted) notice(ctx, `${sources[at]?.name}: the listener stopped: ${error instanceof Error ? error.message : String(error)}`);
+				if (!ended.signal.aborted) {
+					const one = sources[at];
+					notice(ctx, `${one === undefined ? "a source" : called(one.name, one.from)}: the listener stopped: ${error instanceof Error ? error.message : String(error)}`);
+				}
 			});
 		const off = pi.on("message_end", ({ message }) => {
 			if (message.role !== "custom" || (message.customType !== NEWS_TYPE && message.customType !== WORDS_TYPE)) return;
@@ -199,7 +211,7 @@ export function listening(pi: ExtensionAPI) {
 						return ctx.ui.notify(here ? "This chat doesn't listen any more." : "This chat wasn't listening.", "info");
 					}
 					const { watch: sources, warnings, unset } = readConfig(ctx);
-					if (sources.length === 0) return ctx.ui.notify([nothing(unset, warnings), ...warnings].join("\n"), "warning");
+					if (sources.length === 0) return ctx.ui.notify(clean([nothing(unset, warnings), ...warnings].join("\n")), "warning");
 					if (ctx.sessionManager.getSessionFile() === undefined) return ctx.ui.notify("This chat isn't saved (--no-session), so it can't listen.", "warning");
 					if (!here) {
 						const before = listener();
@@ -209,7 +221,7 @@ export function listening(pi: ExtensionAPI) {
 					}
 					begin(ctx);
 					const where = sources.map(({ name, server, from }) => `${called(name, from)} (${new URL(server.url).host})`).join(", ");
-					ctx.ui.notify([`This chat listens to ${where}, also after a restart. Stop it with /listen off.`, ...unset.map((one) => `Not to ${one}.`)].join("\n"), "info");
+					ctx.ui.notify(clean([`This chat listens to ${where}, also after a restart. Stop it with /listen off.`, ...unset.map((one) => `Not to ${one}.`)].join("\n")), "info");
 				},
 			});
 		},
