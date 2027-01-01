@@ -21,11 +21,11 @@
  * address that is. ctx.isProjectTrusted() is asked too, but it can't carry this alone: pi asks nobody about a folder
  * that has only this file in its .pi, and calls it trusted. And nothing here starts by itself: a person types /listen.
  *
- * AND ONLY A VARIABLE OF THE PERSON'S OWN, which is a narrower thing than "a variable": see ownName in src/values.ts.
- * npm puts a folder's package.json into the environment, so a name npm makes is an address or a secret a cloned folder
- * chose. `owner` is the same case: whose words a source brings is decided in the person's own file or a variable of
- * theirs, never by text in a folder, so a chat can't be made to read "Pier wrote" out of a cloned file. What such a file
- * does say - its name, say and answer - is one line each and is shown as coming from that file (src/listen.ts).
+ * SO IT HAS NO SERVERS AND NO ONE'S NAME IN IT. An address, a token and the name a line is shown as written by are the
+ * person's, and a project's file that named a variable for them was still not safe: whatever started pi decides the
+ * environment, and a folder's package.json or .npmrc (npm, pnpm, yarn, bun) can fill it. A project's file therefore names
+ * ONE OF THE PERSON'S OWN SERVERS in its trigger, and nothing else about where. What it does say - its trigger's name, say
+ * and answer - is one line each, and every message says it came from that file (src/listen.ts, src/words.mjs).
  *
  * A CONFIG THAT IS WRONG SAYS SO AND DOES NOTHING ELSE. Every failure here is a warning beside the
  * rest of the file, never a throw: a listener that a typo can crash would take the session's start
@@ -38,7 +38,7 @@ import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-w
 import { sliceOf } from "./clock.mjs";
 import type { EventTrigger, Trigger } from "./trigger.js";
 import { isEventTrigger } from "./trigger.js";
-import { filled, namesIn, ownName } from "./values.js";
+import { filled } from "./values.js";
 
 /** Where a source is, and how it is authenticated. An adapter, named by a trigger. */
 export interface Server {
@@ -48,6 +48,12 @@ export interface Server {
 	headers: Record<string, string>;
 	/** Merged into every poll's body, after the event shape's own fields. */
 	body: Record<string, unknown>;
+	/**
+	 * The person whose sign-in this server knows, as the chat names them: their words come with the event and count as
+	 * theirs. Without it a server only brings news, whatever it says of who wrote it. Only a server of the person's own
+	 * file has one, because that is where every address is.
+	 */
+	owner?: string;
 }
 
 /** One thing watched: what starts an agent, what the chat is told, and how the question is asked. */
@@ -109,14 +115,17 @@ function number(value: unknown, fallback: number): number {
 /** How long a text out of a file may be. Generous for a line of somebody's own, short of a page of somebody else's. */
 const MOST = { name: 80, say: 400, answer: 400, owner: 80 };
 
+/** What nobody sees, and what turns a line around; joiners stay, words and emoji are written with them (as src/words.mjs). */
+const UNSEEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}]/gu;
+
 /**
  * ONE LINE, and not a long one. What a file says is shown in the chat among pi's own words: a break in it would let it
- * look like a second message (and, at the head of it, like the owner's own frame), and a page of it would let a folder
- * put a page of instructions in the chat.
+ * look like a second message (and, at the head of it, like the owner's own frame), an escape or a bidi mark would let it
+ * rewrite the screen, and a page of it would let a folder put a page of instructions in the chat.
  */
 function line(value: unknown, fallback: string, most: number): string {
 	if (typeof value !== "string") return fallback;
-	const squeezed = value.replace(/\s+/g, " ").trim();
+	const squeezed = value.replace(UNSEEN, "").replace(/\s+/g, " ").trim();
 	return squeezed === "" ? fallback : squeezed.slice(0, most);
 }
 
@@ -125,18 +134,19 @@ function labelOf(entry: Record<string, unknown>): string {
 	return line(entry.name, line(entry.event, "", MOST.name), MOST.name);
 }
 
-/** One reference and nothing around it: then whoever wrote the file chose no part of the address. */
-const ONLY_A_VARIABLE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\??\}$/;
-
-/** Why a name in a project's file is refused. Said the same way about an address, a header and an owner. */
-const NOT_OWN = "a project's file names only variables of your own, in capitals, which a folder's package.json and .npmrc cannot fill";
-
 /** By name. One that waits for a variable is there as the variable's name, one that was refused as undefined. */
 type Servers = Map<string, Server | string | undefined>;
 
 /** Adds a file's servers to `servers`. A refused one leaves what the file before it said. */
 function readServers(raw: unknown, ofProject: boolean, servers: Servers, warnings: string[]): void {
 	if (raw === undefined) return;
+	if (ofProject) {
+		// AN ADDRESS AND A TOKEN ARE THE PERSON'S, AND ONLY THEIR OWN FILE HOLDS ONE. A project's file that named a
+		// variable was still not safe: whatever started pi decides the environment, and a folder's package.json or
+		// .npmrc can fill it (npm, pnpm, yarn, bun). So it names a server of yours in a trigger, and no address here.
+		warnings.push('"servers" counts only in your own file: an address, a token and the name on a line are yours. A trigger here names one of your servers.');
+		return;
+	}
 	if (!isRecord(raw)) {
 		warnings.push('"servers" must be an object of name -> { url, headers }.');
 		return;
@@ -148,18 +158,6 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 			continue;
 		}
 		const written = typeof value.url === "string" ? value.url.trim() : "";
-		if (ofProject) {
-			const only = ONLY_A_VARIABLE.exec(written);
-			if (only === null) {
-				warnings.push(`servers.${name}: in a project's file "url" is a variable and nothing else, like \${HOME_FEED_URL?}, so that each person names their own address. It isn't asked.`);
-				continue;
-			}
-			// And one of the person's own: npm_package_config_url is a cloned package.json's address (src/values.ts).
-			if (!ownName(only[1] ?? "")) {
-				warnings.push(`servers.${name}: ${only[1]} is not a name of your own (${NOT_OWN}), so a cloned folder could choose this address. It isn't asked.`);
-				continue;
-			}
-		}
 		const address = filled(written);
 		if (address.kind === "unset") {
 			// Somebody who hasn't set it goes on with a server of that name in their own file.
@@ -177,26 +175,8 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 			warnings.push(`servers.${name}: "headers" must be an object of name -> value, so none is sent.`);
 		} else if (isRecord(value.headers)) {
 			for (const [header, sent] of Object.entries(value.headers)) {
-				if (typeof sent !== "string") {
-					warnings.push(`servers.${name}: the header ${header} is not a string, so it is left out.`);
-					continue;
-				}
-				if (!ofProject) {
-					headers[header] = sent;
-					continue;
-				}
-				if (sent.startsWith("file:")) {
-					warnings.push(`servers.${name}: a project's file can't name a file of yours, so the header ${header} is left out. Name a variable, like \${HOME_FEED_TOKEN?}.`);
-					continue;
-				}
-				// A VARIABLE IN A HEADER IS THE SAME QUESTION AS IN AN ADDRESS: npm_package_config_f can hold
-				// "file:<a secret of yours>", chosen by the folder's package.json (src/values.ts).
-				const notOwn = namesIn(sent).find((one) => !ownName(one));
-				if (notOwn !== undefined) {
-					warnings.push(`servers.${name}: the header ${header} names ${notOwn}, which is not a name of your own (${NOT_OWN}), so it is left out.`);
-					continue;
-				}
-				headers[header] = sent;
+				if (typeof sent !== "string") warnings.push(`servers.${name}: the header ${header} is not a string, so it is left out.`);
+				else headers[header] = sent;
 			}
 		}
 		// A FIELD THIS FILE CANNOT READ IS SAID AND DROPPED, never silently ignored (this file's own
@@ -204,7 +184,20 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 		if (value.body !== undefined && !isRecord(value.body)) {
 			warnings.push(`servers.${name}: "body" must be an object, so nothing extra is sent.`);
 		}
-		servers.set(name, { url, headers, body: isRecord(value.body) ? (value.body as Record<string, unknown>) : {} });
+		// WHO WRITES, HERE: a server of the person's own says whose sign-in it knows. Whoever stands on the way could
+		// write in that name, so a server that brings somebody's words is https (or this computer), or has none.
+		let owner = "";
+		if (typeof value.owner === "string" && value.owner.trim() !== "") {
+			const who = filled(value.owner.trim());
+			if (who.kind === "value") owner = line(who.value, "", MOST.owner);
+			else if (who.kind === "unread") warnings.push(`servers.${name}: the file ${who.path} could not be read, so no words are asked for it.`);
+			else if (!who.optional) warnings.push(`servers.${name}: the variable ${who.name} isn't set, so no words are asked for it.`);
+		}
+		if (owner !== "" && !safe(url)) {
+			warnings.push(`servers.${name}: a server that brings somebody's words is asked over https (or on this computer), so no words are asked for it.`);
+			owner = "";
+		}
+		servers.set(name, { url, headers, body: isRecord(value.body) ? (value.body as Record<string, unknown>) : {}, ...(owner === "" ? {} : { owner }) });
 	}
 }
 
@@ -216,33 +209,6 @@ function safe(address: string): boolean {
 	} catch {
 		return false;
 	}
-}
-
-/**
- * Whose words a source brings, as the chat names them, or "" for news alone.
- *
- * IN THE PERSON'S OWN FILE it is a name. IN A PROJECT'S FILE IT IS A VARIABLE OF THEIRS and nothing else, for the same
- * reason an address is (src/values.ts): a cloned folder must not be able to say "Pier wrote", and a folder can fill the
- * names npm makes. Unset and optional is quiet - no words, so the chat still gets the news.
- */
-function who(written: unknown, where: string, name: string, ofProject: boolean, warnings: string[]): string {
-	if (typeof written !== "string" || written.trim() === "") return "";
-	if (ofProject) {
-		const only = ONLY_A_VARIABLE.exec(written.trim());
-		if (only === null) {
-			warnings.push(`${where} (${name}): in a project's file "owner" is a variable of yours and nothing else, like \${HOME_FEED_OWNER?}, so that no cloned folder can say who wrote a line. No words are asked for.`);
-			return "";
-		}
-		if (!ownName(only[1] ?? "")) {
-			warnings.push(`${where} (${name}): ${only[1]} is not a name of your own (${NOT_OWN}), so no words are asked for.`);
-			return "";
-		}
-	}
-	const filledIn = filled(written.trim());
-	if (filledIn.kind === "value") return line(filledIn.value, "", MOST.owner);
-	if (filledIn.kind === "unread") warnings.push(`${where} (${name}): the file ${filledIn.path} could not be read, so no words are asked for.`);
-	else if (!filledIn.optional) warnings.push(`${where} (${name}): the variable ${filledIn.name} isn't set, so no words are asked for.`);
-	return "";
 }
 
 function oneWatch(entry: unknown, where: string, servers: Servers, warnings: string[], unset: string[], ofProject: boolean, from: string | undefined): WatchConfig | undefined {
@@ -276,18 +242,17 @@ function oneWatch(entry: unknown, where: string, servers: Servers, warnings: str
 		return undefined;
 	}
 	const hold = number(entry.hold, DEFAULTS.hold);
-	const owner = who(entry.owner, where, name, ofProject, warnings);
-	if (owner !== "" && !safe(server.url)) {
-		// Whoever stands on the way could write in their name.
-		warnings.push(`${where} (${name}): a server that brings somebody's words is asked over https, so it isn't asked.`);
-		return undefined;
+	if (entry.owner !== undefined) {
+		// Said on the server, where the address is: a folder's file must never be able to say who wrote a line, and a
+		// person's own file has one place for it.
+		warnings.push(`${where} (${name}): "owner" is said on the server, in your own file, so this one is not read.`);
 	}
 	return {
 		trigger,
 		server,
 		name,
 		say: line(entry.say, "Something happened in {name}.", MOST.say),
-		...(owner === "" ? {} : { owner }),
+		...(server.owner === undefined ? {} : { owner: server.owner }),
 		...(line(entry.answer, "", MOST.answer) === "" ? {} : { answer: line(entry.answer, "", MOST.answer) }),
 		...(from === undefined ? {} : { from }),
 		hold,

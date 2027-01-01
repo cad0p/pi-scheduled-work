@@ -99,7 +99,7 @@ Type `/listen` in the chat that is to hear it. The footer then says `listening: 
 
 ### Your words, and nobody else's
 
-A source that knows who is signed in can say who wrote a line. With `owner` in the trigger, the text
+A source that knows who is signed in can say who wrote a line. With `owner` on the server, the text
 of such a line comes with it:
 
 ```
@@ -108,16 +108,18 @@ Ana wrote in Home updates at 2026-12-31 17:00 UTC (entry 6fb72777, in answer to 
 Answer: pc-say --ack 6fb72777 "..."
 ```
 
-Two things have to agree: `owner` in **your** configuration and `author: "owner"` in the event, which
-the source sets from the sign-in. A line of an agent, of a guest or of a source without `owner` is only
+Two things have to agree: `owner` on **your** server and `author: "owner"` in the event, which
+the source sets from the sign-in. A line of an agent, of a guest or of a server without `owner` is only
 news: `say`, without a word of theirs. Nothing in a text can pass for the line above it: each line of
 yours stands behind `>`, and the title, which somebody else may have written, is one short line in
 quotes.
 
 **A frame says where its trigger came from.** When it came from a project's file, the line ends
 `from .pi/scheduled-work.json in this project`, and the news line begins with it. A text in a folder
-is never shown as though it were your own words: `name`, `say` and `answer` are one line each, and
-`owner` in a project's file can only be a variable of yours (below). The address has to be https (or this computer), and a redirect isn't followed. **Whoever holds
+is never shown as though it were your own words: `name`, `say` and `answer` are one line each and
+without an escape or a bidi mark, an `answer` never stands behind `>`, and one from a project's file
+is labelled `The answer line of .pi/scheduled-work.json:`. `owner` is said on the server, and only
+your own file has a server (below). The address has to be https (or this computer), and a redirect isn't followed. **Whoever holds
 that source, or can sign in there as you, writes as you**: name `owner` only for a source of your own.
 
 For other extensions: the message's type is `scheduled-work:words`, and `details.words` holds your text
@@ -132,15 +134,16 @@ Two files, both optional, read at `/listen`, `/reload` and a start of pi:
 | `<agent dir>/scheduled-work.json` (`PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`) | every project |
 | `.pi/scheduled-work.json` in the folder pi was started in | that project, and only when pi trusts it (`/trust`) |
 
-They are put together as pi does it with `mcp.json`: a server or a trigger in the project's file replaces the one of
-the same name whole, and `slice` counts only in the first. This is the first:
+They are put together as pi does it with `mcp.json`: a trigger in the project's file replaces the one of
+the same name whole; `servers`, `slice` and `owner` count only in yours. This is yours:
 
 ```json
 {
   "servers": {
     "home": {
       "url": "https://home.example.net/_pc/feed/agent/events",
-      "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" }
+      "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" },
+      "owner": "Ana"
     }
   },
   "triggers": [
@@ -149,7 +152,6 @@ the same name whole, and `slice` counts only in the first. This is the first:
       "server": "home",
       "event": "home-updates.line",
       "name": "Home updates",
-      "owner": "Ana",
       "answer": "Answer: pc-say --ack {id} \"...\""
     }
   ]
@@ -158,49 +160,52 @@ the same name whole, and `slice` counts only in the first. This is the first:
 
 #### In a project's file
 
-A project's file is for everybody who works there, and it can come from somebody you don't know. So it holds nobody's
-address and nobody's token, only the names of variables that each person sets for themselves:
+A project's file is for everybody who works there, and it can come from somebody you don't know. It holds no address,
+no token and no name: it says what to watch, and **one of your own servers** does the rest.
 
 ```json
-"home": {
-  "url": "${HOME_FEED_URL?}",
-  "headers": { "x-pc-feed-token": "${HOME_FEED_TOKEN?}" }
+{
+  "triggers": [
+    { "type": "event", "server": "home", "event": "home-updates.line", "name": "Home updates",
+      "say": "Something was written in Home updates" }
+  ]
 }
 ```
 
-```sh
-export HOME_FEED_URL=https://home.example.net/_pc/feed/agent/events
-export HOME_FEED_TOKEN='file:~/.config/pc-channel/feed.token'
+and each person has, in their own file, the server it names:
+
+```json
+"home": {
+  "url": "https://home.example.net/_pc/feed/agent/events",
+  "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" },
+  "owner": "Ana"
+}
 ```
 
-- **Not set is no mistake.** With the `?` a server of the same name in your own file counts, and without one
-  nothing is asked and nothing is said, until you type `/listen`. Without the
-  `?` it is a warning.
-- **`url` is one variable and nothing around it**, and no header is a `file:`. Anything else is refused with a warning.
-  This way a folder you cloned can't send your token to an address of its own: every address comes from your
-  environment or your own file.
-- **And only a variable in capitals**: `${HOME_FEED_URL?}`, never `${npm_package_config_url}`. npm (and pnpm, yarn and bun)
-  put the folder's `package.json` into the environment of what they run, so `npm run` or `npx` in a cloned folder hands it
-  two values of its choosing: an address, and even `file:<a secret of yours>`. Every name they make has a small letter in
-  it; a name of your own has capitals. It is the same for `owner`: a folder can say where your words come from, but not
-  who you are, so `"owner": "${HOME_FEED_OWNER?}"` is read there and `"owner": "Ana"` is not.
-- It can still name any variable you have, so a token you keep in one can go to another address you keep in one.
-- Pi doesn't ask about trust for a folder whose `.pi` has only this file: it calls such a folder trusted. The rule above
-  is what carries this, so a warning about a variable in a project's file is worth reading.
+- **A `servers` block in a project's file is refused with a warning**, and so is `owner` on its trigger. Why is worth
+  knowing: an address written there would be a stranger's address, and one written as a *variable* was no better - whoever
+  starts pi decides the environment, and npm, pnpm, yarn and bun put the folder's `package.json` and `.npmrc` into it
+  (`npm run` there can set any variable it likes, including `npm_package_config_url` and even `EDITOR`). So an address
+  and a name come from a file no folder can write.
+- **Not set is no mistake.** A server of yours that waits for a variable that isn't set leaves its trigger quiet, and
+  `/listen` says which variable it waits for. Nothing is asked until somebody types `/listen`.
+- Pi doesn't ask about trust for a folder whose `.pi` has only this file: it calls such a folder trusted. That is why the
+  rule above is what carries this, and why it names nothing.
 
 #### Fields
 
 | field | default | what it is |
 |---|---|---|
 | `slice` | none | the systemd user slice for [schedules](#where-it-lives); a file may hold this alone |
-| `servers` | — | name → `{url, headers, body}`. In `url` and in a header, `${NAME}` is a variable and `${NAME?}` one that may be missing (then the header is left out, or the server isn't asked). A value, or what the variable holds, may be `file:<path>`, so a secret never has to be in this file |
+| `servers` | — | **your own file only.** name → `{url, headers, body, owner}`. In `url` and in a header, `${NAME}` is a variable of pi's environment and `${NAME?}` one that may be missing (then the header is left out, or the server isn't asked); a variable is filled by whatever started pi, so a literal address or `file:<path>` is the one no folder can change. A value, or what the variable holds, may be `file:<path>`, so a secret never has to be in this file |
 | `triggers[].type` | — | `"event"`. `at`, `every` and `cron` are made in the chat, see [Schedules](#schedules) |
 | `triggers[].server` | — | the name of an entry under `servers` |
 | `triggers[].event` | — | the event type to ask for |
 | `triggers[].args` | `{}` | arguments for it, if it takes any |
 | `triggers[].name` | the event | what the chat calls the source; `{name}` in `say` becomes it. One line, 80 characters |
 | `triggers[].say` | `Something happened in {name}.` | the line for news without words. One line, 400 characters |
-| `triggers[].owner` | none | the name your words come under. Only with it do your words come, see above; in a project's file it is a variable of yours, `"${HOME_FEED_OWNER?}"` |
+| `servers[].owner` | none | the name your words come under, one line. Only with it do your words come, see above; it is read only in your own file, and a server that brings somebody's words is https (or this computer) |
+| `triggers[].owner` | none | not read any more: say it on the server. A file that still has one is told so and its words don't come |
 | `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's. One line, 400 characters |
 | `triggers[].hold` | `20` | seconds each question is asked to be held |
 | `triggers[].timeoutSeconds` | `hold + 5` | after this, no answer means the connection is dead (at most 3600) |

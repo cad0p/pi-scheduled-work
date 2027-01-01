@@ -8,10 +8,9 @@
  * A SECRET HAS A PLACE, NOT A VALUE: "file:<path>" stands for what is in that file, read each time it is sent. It can be
  * what the configuration says or what a variable holds, so the token itself needn't be in the environment either.
  *
- * WHICH VARIABLES A PROJECT'S FILE MAY NAME IS NOT ITS OWN CHOICE (ownName): npm, pnpm, yarn and bun put the folder's
- * package.json into the environment of what they run, so "npm_package_config_url" in a cloned package.json is an address
- * of that folder's choosing and "npm_package_config_f" can be a file: of that folder's choosing. That is why pi started
- * with "npm run" would hand a token to a stranger.
+ * A VARIABLE IS READ FROM THE ENVIRONMENT OF THE PI PROCESS, so whoever started pi decides it: npm, pnpm, yarn and bun put
+ * the folder's package.json and .npmrc into that environment, which is why only the person's own file names one
+ * (src/config.ts). A literal address or a file: place can be changed by no folder at all.
  */
 
 import { readFileSync } from "node:fs";
@@ -35,23 +34,6 @@ function inFile(path: string): string | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-/** Every variable a value names, in the order it names them. */
-export function namesIn(written: string): string[] {
-	return [...written.matchAll(REFERENCE)].map((one) => one[1] ?? "");
-}
-
-/**
- * Whether a project's file may name this variable: one of the person's own, which no folder can fill.
- *
- * A name npm makes has a small letter in it (npm_package_config_url, npm_config_url, npm_lifecycle_event; bun and pnpm
- * do the same), and a name of a person's own has capitals. A folder's .npmrc or package.json can only ever make the
- * small ones. On Windows a variable is found whatever its case, so the npm_ test is asked too: ${NPM_PACKAGE_CONFIG_URL}
- * is that same npm_package_config_url there.
- */
-export function ownName(name: string): boolean {
-	return /^[A-Z_][A-Z0-9_]*$/.test(name) && !/^npm_/i.test(name);
 }
 
 export function filled(written: string): Filled {

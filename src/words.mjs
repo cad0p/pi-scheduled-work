@@ -70,6 +70,17 @@ const clock = (at) => {
 };
 
 /**
+ * The configuration's own line about how to answer, as the lines the chat gets. It is never one of theirs, so it never
+ * stands behind ">" and can't pass for a quote; one that came from a project's file says which file it is.
+ * @param {string} answer @param {string | undefined} from @param {string} id
+ */
+const answered = (answer, from, id) => {
+	const said = answer.replaceAll("{id}", id).replace(/^[>\s]+/, "");
+	if (said.trim() === "") return [];
+	return [from === undefined ? said : `The answer line of ${from}: ${said}`];
+};
+
+/**
  * What the chat gets. `answer` is the configuration's own line about how to answer; {id} in it is the line's.
  * `from` is the project's own file the trigger came from, when it came from one.
  * @param {Line} line @param {{ owner: string, name: string, answer?: string, from?: string }} where
@@ -81,6 +92,6 @@ export function framed(line, { owner, name, answer, from }) {
 		`${owner} wrote in ${name}${clock(line.at)} (entry ${line.id}${under}${there}):`,
 		...line.text.split("\n").map((one) => `> ${one}`),
 		...(line.cut ? ["The rest is cut off here."] : []),
-		...(answer === undefined ? [] : [answer.replaceAll("{id}", line.id)]),
+		...(answer === undefined ? [] : answered(answer, from, line.id)),
 	].join("\n");
 }
