@@ -238,3 +238,67 @@ export function ask(where, cursor = null, signal, asks = {}) {
 		asked.end(said);
 	});
 }
+
+/**
+ * The names this door knows the person by (a `health` read). Empty when it does not answer: a caller then says what it
+ * can without a name, and asks again later. Never throws, and it ends at its own deadline like a question does.
+ *
+ * @param {string} door A socket's path.
+ * @param {AbortSignal} [signal]
+ * @param {number} [timeoutSeconds]
+ * @returns {Promise<string[]>}
+ */
+export function names(door, signal, timeoutSeconds = 10) {
+	const bounded = Math.max(1, Math.min(timeoutSeconds, 60));
+	return new Promise((resolve) => {
+		let settled = false;
+		/** @type {NodeJS.Timeout | undefined} */
+		let deadline;
+		/** @type {(() => void) | undefined} */
+		let aborted;
+		/** @param {string[]} answer */
+		const end = (answer) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(deadline);
+			if (aborted !== undefined) signal?.removeEventListener("abort", aborted);
+			asked?.destroy();
+			resolve(answer);
+		};
+		deadline = setTimeout(() => end([]), bounded * 1000);
+		deadline.unref?.();
+		const asked = request({ socketPath: door, path: "/health", method: "GET" }, (answer) => {
+			if ((answer.statusCode ?? 0) !== 200) {
+				// Nothing to read: a door that doesn't answer `health` knows no names, which is not an error here.
+				answer.destroy();
+				end([]);
+				return;
+			}
+			/** @type {Buffer[]} */
+			const parts = [];
+			let size = 0;
+			answer.on("data", (part) => {
+				size += part.length;
+				if (size > 1024 * 1024) end([]);
+				else parts.push(part);
+			});
+			answer.on("error", () => end([]));
+			answer.on("end", () => {
+				try {
+					const said = JSON.parse(Buffer.concat(parts).toString("utf8"));
+					const his = said?.hisNames;
+					end(Array.isArray(his) ? his.filter((one) => typeof one === "string" && one.trim() !== "") : []);
+				} catch {
+					end([]);
+				}
+			});
+		});
+		asked.on("error", () => end([]));
+		if (signal) {
+			aborted = () => end([]);
+			if (signal.aborted) aborted();
+			else signal.addEventListener("abort", aborted, { once: true });
+		}
+		asked.end();
+	});
+}
