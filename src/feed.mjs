@@ -49,6 +49,8 @@ import { request } from "node:http";
  * @typedef {object} Dead
  * @property {"dead"} kind
  * @property {string} why
+ * @property {boolean} [credential] A credential was missing or refused (a 401 or a 403): worth one notice, and worth
+ *   retrying, as src/source.ts says it.
  */
 /** @typedef {Answered | Refused | Dead} Answer */
 
