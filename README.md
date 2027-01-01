@@ -168,7 +168,8 @@ export HOME_FEED_URL=https://home.example.net/_pc/feed/agent/events
 export HOME_FEED_TOKEN='file:~/.config/pc-channel/feed.token'
 ```
 
-- **Not set is no mistake.** With the `?` nothing is asked and nothing is said, until you type `/listen`. Without the
+- **Not set is no mistake.** With the `?` a server of the same name in your own file counts, and without one
+  nothing is asked and nothing is said, until you type `/listen`. Without the
   `?` it is a warning.
 - **`url` is one variable and nothing around it**, and no header is a `file:`. Anything else is refused with a warning.
   This way a folder you cloned can't send your token to an address of its own: every address comes from your

@@ -133,6 +133,7 @@ export function schedules(pi: ExtensionAPI) {
 			description:
 				"Start this chat's agent at a time, on a timer, or when something happened on GitHub. It works when pi is closed: the chat is opened for it, and a run missed while the computer was off comes once, late. " +
 				"Give a name, the prompt the agent gets then, and exactly one of at, every, cron or event. For a wait of minutes inside your current work use `timer`.",
+			promptSnippet: "Start this chat's agent later: at a time, on a timer, or when something happened on GitHub",
 			parameters: Type.Object({
 				name: Type.String({ minLength: 1, maxLength: 80, description: "A few words a person knows it by" }),
 				prompt: Type.String({ minLength: 1, maxLength: 8000, description: "What you are to do then. You have this chat's history" }),
@@ -181,6 +182,7 @@ export function schedules(pi: ExtensionAPI) {
 			name: "list_schedules",
 			label: "List schedules",
 			description: "What is scheduled: when each comes next, how often it ran, and what went wrong. This chat's, or with all every chat's on this computer.",
+			promptSnippet: "What is scheduled, and what went wrong",
 			parameters: Type.Object({ all: Type.Optional(Type.Boolean()) }),
 			execute: async (_id, { all }, _signal, _update, ctx) => {
 				const here = ctx.sessionManager.getSessionId();
@@ -192,6 +194,7 @@ export function schedules(pi: ExtensionAPI) {
 			name: "cancel_schedule",
 			label: "Cancel a schedule",
 			description: "Takes a schedule away by its id. It doesn't come again.",
+			promptSnippet: "Take a schedule away by its id",
 			parameters: Type.Object({ id: Type.String() }),
 			execute: async (_id, { id }, _signal, _update, ctx) => {
 				if (!/^[0-9a-f]{8}$/.test(id) || !removeJob(store, id)) throw new Error(`No schedule has the id ${id}.`);

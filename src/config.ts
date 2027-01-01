@@ -124,7 +124,8 @@ function readServers(raw: unknown, ofProject: boolean, servers: Servers, warning
 		}
 		const address = filled(written);
 		if (address.kind === "unset") {
-			if (address.optional) servers.set(name, address.name);
+			// Somebody who hasn't set it goes on with a server of that name in their own file.
+			if (address.optional) servers.set(name, servers.get(name) ?? address.name);
 			else warnings.push(`servers.${name}: the variable ${address.name} isn't set, so it isn't asked.`);
 			continue;
 		}
