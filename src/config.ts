@@ -12,20 +12,19 @@
  *             numbers the waiting question is asked with.
  *
  * TWO FILES, AS PI HAS THEM: <agent dir>/scheduled-work.json for every project, and .pi/scheduled-work.json in the
- * session's folder for that one. They are put together as pi does it with its two mcp.json: a server or a trigger of
- * the project replaces the one of the same name, whole. `slice` counts only in the first, because one timer runs every
- * chat's schedules. No file, no listener: installing the package changes nothing at all until something is named.
+ * session's folder for that one. They are put together as pi does it with its two mcp.json: a trigger of the project
+ * replaces the one of the same name, whole. `servers`, `slice` and `owner` count only in the person's own file. No file,
+ * no listener: installing the package changes nothing at all until something is named.
  *
- * A PROJECT'S FILE CAN COME FROM SOMEBODY ELSE, and a token of the person's must never go where that file says. So a
- * server in it has no address and no file of its own: it names a variable, and the person's own environment says which
- * address that is. ctx.isProjectTrusted() is asked too, but it can't carry this alone: pi asks nobody about a folder
- * that has only this file in its .pi, and calls it trusted. And nothing here starts by itself: a person types /listen.
+ * A PROJECT'S FILE CAN COME FROM SOMEBODY ELSE, so it names a trigger and nothing else: NO SERVERS BLOCK AND NO ONE'S
+ * NAME IN IT. An address, a token and the name a line is shown as written by are the person's, and a folder's file that
+ * named a variable for them was not safe either: whatever started pi decides the environment, and that folder's
+ * package.json, .npmrc or .env.yarn (npm, pnpm, yarn, bun) can fill it. It names ONE OF THE PERSON'S OWN SERVERS in its
+ * trigger, and nothing about where. What it does say - its trigger's name, say and answer - is one line each, without an
+ * escape or a bidi mark, and every message says it came from that file (src/listen.ts, src/words.mjs).
  *
- * SO IT HAS NO SERVERS AND NO ONE'S NAME IN IT. An address, a token and the name a line is shown as written by are the
- * person's, and a project's file that named a variable for them was still not safe: whatever started pi decides the
- * environment, and a folder's package.json or .npmrc (npm, pnpm, yarn, bun) can fill it. A project's file therefore names
- * ONE OF THE PERSON'S OWN SERVERS in its trigger, and nothing else about where. What it does say - its trigger's name, say
- * and answer - is one line each, and every message says it came from that file (src/listen.ts, src/words.mjs).
+ * ctx.isProjectTrusted() is asked too, but it can't carry this alone: pi asks nobody about a folder that has only this
+ * file in its .pi, and calls it trusted. And nothing here starts by itself: a person types /listen.
  *
  * A CONFIG THAT IS WRONG SAYS SO AND DOES NOTHING ELSE. Every failure here is a warning beside the
  * rest of the file, never a throw: a listener that a typo can crash would take the session's start
