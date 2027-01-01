@@ -1,0 +1,12 @@
+{
+  "triggers": [
+    {
+      "type": "event",
+      "server": "home",
+      "event": "home-updates.line",
+      "name": "Home updates",
+      "say": "Something was written in Home updates",
+      "answer": "Answer: pc-say --ack {id} \"...\""
+    }
+  ]
+}

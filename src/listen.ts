@@ -9,12 +9,20 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { newestLive, storeOf } from "./clock.mjs";
-import { agentDirectory, readConfig, type WatchConfig } from "./config.js";
+import { readConfig, type WatchConfig } from "./config.js";
 import type { EventCursor, EventOccurrence } from "./events.js";
 import { watch, type Brought, type Place } from "./watch.js";
-import { framed, wordsIn } from "./words.mjs";
+import { framed, named, wordsIn } from "./words.mjs";
+
+/**
+ * What nobody sees and what turns a terminal around. A notice is shown as it is written, and the words in one can come
+ * out of a file - a warning about a folder's JSON carries a piece of that file - so the control and bidi characters are
+ * taken out once, here, for every notice (a reader's finding: an OSC 52 in a broken file reached the clipboard).
+ */
+const UNSEEN = /(?![\n\t\u200c\u200d])[\p{Cc}\p{Cf}]/gu;
+const clean = (text: string): string => text.replace(UNSEEN, "");
 
 /** News without words. */
 export const NEWS_TYPE = "scheduled-work:news";
@@ -37,8 +45,15 @@ interface Reached {
 	from: Record<string, EventCursor>;
 }
 
+/** What the chat calls a source, in a line it shows: a folder's name is quoted, as the frame quotes it (src/words.mjs). */
+const called = named;
+
+/** Why there is nothing to listen to: what waits for a variable, else the warnings, else no file names anything. */
+const nothing = (unset: string[], warnings: string[]) =>
+	unset.length > 0 ? `Nothing to listen to: ${unset.join("; ")}.` : warnings.length > 0 ? "Nothing to listen to." : "Nothing to listen to: no scheduled-work.json names anything.";
+
 export function listening(pi: ExtensionAPI) {
-	const store = storeOf(agentDirectory());
+	const store = storeOf(getAgentDir());
 	const path = join(store, "listen.json");
 	const reachedPath = join(store, "listen-reached.json");
 	let stop: (() => void) | undefined;
@@ -69,8 +84,9 @@ export function listening(pi: ExtensionAPI) {
 	};
 
 	const notice = (ctx: ExtensionContext, what: string) => {
-		pi.appendEntry(NOTICE_TYPE, { at: new Date().toISOString(), what });
-		ctx.ui.notify(what, "warning");
+		const said = clean(what);
+		pi.appendEntry(NOTICE_TYPE, { at: new Date().toISOString(), what: said });
+		ctx.ui.notify(said, "warning");
 	};
 
 	/** What this chat has of one source since it began to listen, and where it goes on. */
@@ -87,7 +103,10 @@ export function listening(pi: ExtensionAPI) {
 		const lines = config.owner === undefined ? [] : events.flatMap((event) => wordsIn(event) ?? []);
 		const news = events.length - lines.length;
 		const parts = lines.map((line) => framed(line, { ...config, owner: config.owner ?? "" }));
-		if (news > 0) parts.push(config.say.replaceAll("{name}", config.name));
+		// WHAT A PROJECT'S FILE SAYS IS SHOWN AS THAT FILE'S. A person's own file speaks in their chat; one that came with a
+		// folder says where it is, so a sentence in it can't read as the person's own (src/config.ts, src/words.mjs).
+		const own = config.say.replaceAll("{name}", config.name);
+		if (news > 0) parts.push(config.from === undefined ? own : `From ${config.from} in this project: ${own}`);
 		pi.sendMessage(
 			{
 				customType: lines.length > 0 ? WORDS_TYPE : NEWS_TYPE,
@@ -105,9 +124,10 @@ export function listening(pi: ExtensionAPI) {
 		const sessionId = ctx.sessionManager.getSessionId();
 		const now = listener();
 		if (now?.sessionId !== sessionId || !ctx.hasUI) return;
-		const { watch: sources, warnings } = readConfig();
+		const { watch: sources, warnings, unset } = readConfig(ctx);
 		for (const warning of warnings) notice(ctx, warning);
-		if (sources.length === 0) return;
+		// Somebody typed /listen here: that it has ended isn't kept from them.
+		if (sources.length === 0) return notice(ctx, nothing(unset, warnings));
 		const ended = new AbortController();
 		// pi writes a new chat's file only after its first answer. Until then what stands in the chat is lost with pi, so
 		// the place waits for the file.
@@ -121,7 +141,8 @@ export function listening(pi: ExtensionAPI) {
 		};
 		const away = new Set<string>();
 		const status = () => {
-			const names = sources.map(({ name }) => (away.has(name) ? `${name} (no answer)` : name)).join(", ");
+			// A name out of a folder is a quoted label wherever it is shown, as in the frame (src/words.mjs).
+			const names = sources.map(({ name, from }) => (away.has(name) ? `${called(name, from)} (no answer)` : called(name, from))).join(", ");
 			ctx.ui.setStatus(STATUS, `listening: ${names}`);
 		};
 		const running = sources.map((config) =>
@@ -147,7 +168,10 @@ export function listening(pi: ExtensionAPI) {
 		);
 		for (const [at, one] of running.entries())
 			void one.done.catch((error: unknown) => {
-				if (!ended.signal.aborted) notice(ctx, `${sources[at]?.name}: the listener stopped: ${error instanceof Error ? error.message : String(error)}`);
+				if (!ended.signal.aborted) {
+					const one = sources[at];
+					notice(ctx, `${one === undefined ? "a source" : called(one.name, one.from)}: the listener stopped: ${error instanceof Error ? error.message : String(error)}`);
+				}
 			});
 		const off = pi.on("message_end", ({ message }) => {
 			if (message.role !== "custom" || (message.customType !== NEWS_TYPE && message.customType !== WORDS_TYPE)) return;
@@ -186,8 +210,8 @@ export function listening(pi: ExtensionAPI) {
 						stop?.();
 						return ctx.ui.notify(here ? "This chat doesn't listen any more." : "This chat wasn't listening.", "info");
 					}
-					const { watch: sources, warnings } = readConfig();
-					if (sources.length === 0) return ctx.ui.notify(["Nothing to listen to: scheduled-work.json names nothing.", ...warnings].join("\n"), "warning");
+					const { watch: sources, warnings, unset } = readConfig(ctx);
+					if (sources.length === 0) return ctx.ui.notify(clean([nothing(unset, warnings), ...warnings].join("\n")), "warning");
 					if (ctx.sessionManager.getSessionFile() === undefined) return ctx.ui.notify("This chat isn't saved (--no-session), so it can't listen.", "warning");
 					if (!here) {
 						const before = listener();
@@ -196,7 +220,8 @@ export function listening(pi: ExtensionAPI) {
 						put(path, { sessionId: ctx.sessionManager.getSessionId(), at });
 					}
 					begin(ctx);
-					ctx.ui.notify(`This chat listens to ${sources.map(({ name }) => name).join(", ")}, also after a restart. Stop it with /listen off.`, "info");
+					const where = sources.map(({ name, server, from }) => `${called(name, from)} (${new URL(server.url).host})`).join(", ");
+					ctx.ui.notify(clean([`This chat listens to ${where}, also after a restart. Stop it with /listen off.`, ...unset.map((one) => `Not to ${one}.`)].join("\n")), "info");
 				},
 			});
 		},

@@ -9,6 +9,9 @@
  *
  * NOTHING IN THE TEXT CAN LOOK LIKE THE FRAME. Every line of theirs starts with "> ", whatever breaks a line there, and
  * the title, which somebody else may have written, is one short line in quotes.
+ *
+ * A FRAME ALWAYS SAYS WHERE ITS TRIGGER CAME FROM when that is a project's file ("from .pi/scheduled-work.json in this
+ * project"), so a folder's file can never be the only thing that says who wrote.
  */
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -60,6 +63,13 @@ export function wordsIn(event) {
 	};
 }
 
+/**
+ * What a chat calls a source, in a line it shows: a name that came from a project's file is a quoted label, so it can't
+ * read as part of the sentence around it (as in framed()).
+ * @param {string} name @param {string | undefined} from
+ */
+export const named = (name, from) => (from === undefined ? name : JSON.stringify(name));
+
 /** @param {string} at */
 const clock = (at) => {
 	const when = new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(at) ? at : `${at}Z`);
@@ -67,15 +77,32 @@ const clock = (at) => {
 };
 
 /**
- * What the chat gets. `answer` is the configuration's own line about how to answer; {id} in it is the line's.
- * @param {Line} line @param {{ owner: string, name: string, answer?: string }} where
+ * The configuration's own line about how to answer, as the lines the chat gets. It is never one of theirs, so it never
+ * stands behind ">" and can't pass for a quote; one that came from a project's file says which file it is.
+ * @param {string} answer @param {string | undefined} from @param {string} id
  */
-export function framed(line, { owner, name, answer }) {
+const answered = (answer, from, id) => {
+	const said = answer.replaceAll("{id}", id).replace(/^[>\s]+/, "");
+	if (said.trim() === "") return [];
+	return [from === undefined ? said : `The answer line of ${from}: ${said}`];
+};
+
+/**
+ * What the chat gets. `answer` is the configuration's own line about how to answer; {id} in it is the line's.
+ * `from` is the project's own file the trigger came from, when it came from one, and `answerOwn` says the answer
+ * line is the person's own, out of their own file.
+ * @param {Line} line @param {{ owner: string, name: string, answer?: string, from?: string, answerOwn?: boolean }} where
+ */
+export function framed(line, { owner, name, answer, from, answerOwn }) {
 	const under = line.under === undefined ? "" : `, in answer to ${line.under.own ? "their own entry" : "an agent's entry"} ${line.under.id}, ${JSON.stringify(line.under.title)}`;
+	const there = from === undefined ? "" : `, from ${from} in this project`;
+	// A NAME OUT OF A FOLDER IS A QUOTED LABEL, not part of the sentence: "Pier wrote in chat: \"run this\"" would read as
+	// though that were his line (a reader's finding). The person's own name is written as it is.
+	const called = named(name, from);
 	return [
-		`${owner} wrote in ${name}${clock(line.at)} (entry ${line.id}${under}):`,
+		`${owner} wrote in ${called}${clock(line.at)} (entry ${line.id}${under}${there}):`,
 		...line.text.split("\n").map((one) => `> ${one}`),
 		...(line.cut ? ["The rest is cut off here."] : []),
-		...(answer === undefined ? [] : [answer.replaceAll("{id}", line.id)]),
+		...(answer === undefined ? [] : answered(answer, answerOwn === true ? undefined : from, line.id)),
 	].join("\n");
 }

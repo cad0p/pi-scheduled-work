@@ -9,6 +9,15 @@ Start a pi agent **at a time**, **on a timer**, or because **something happened*
 
 Both work in a main session only, never in a subagent.
 
+## Install
+
+```sh
+pi install npm:@cad0p/pi-scheduled-work@next
+```
+
+Then `/reload` in a chat that is open. The `@next` has to be there: without it npm gives `0.0.0`, an empty
+placeholder. `pi remove npm:@cad0p/pi-scheduled-work` takes it out again; cancel what is scheduled first.
+
 ## Schedules
 
 Say it in the chat: "every weekday at 8, look at the new issues", "when that pull request is merged,
@@ -90,7 +99,7 @@ Type `/listen` in the chat that is to hear it. The footer then says `listening: 
 
 ### Your words, and nobody else's
 
-A source that knows who is signed in can say who wrote a line. With `owner` in the trigger, the text
+A source that knows who is signed in can say who wrote a line. With `owner` on the server, the text
 of such a line comes with it:
 
 ```
@@ -99,11 +108,18 @@ Ana wrote in Home updates at 2026-12-31 17:00 UTC (entry 6fb72777, in answer to 
 Answer: pc-say --ack 6fb72777 "..."
 ```
 
-Two things have to agree: `owner` in **your** configuration and `author: "owner"` in the event, which
-the source sets from the sign-in. A line of an agent, of a guest or of a source without `owner` is only
+Two things have to agree: `owner` on **your** server and `author: "owner"` in the event, which
+the source sets from the sign-in. A line of an agent, of a guest or of a server without `owner` is only
 news: `say`, without a word of theirs. Nothing in a text can pass for the line above it: each line of
 yours stands behind `>`, and the title, which somebody else may have written, is one short line in
-quotes. The address has to be https (or this computer), and a redirect isn't followed. **Whoever holds
+quotes.
+
+**A frame says where its trigger came from.** When it came from a project's file, the line ends
+`from .pi/scheduled-work.json in this project`, and the news line begins with it. A text in a folder
+is never shown as though it were your own words: `name`, `say` and `answer` are one line each and
+without an escape or a bidi mark, an `answer` never stands behind `>`, and one from a project's file
+is labelled `The answer line of .pi/scheduled-work.json:`. `owner` is said on the server, and only
+your own file has a server (below). The address has to be https (or this computer), and a redirect isn't followed. **Whoever holds
 that source, or can sign in there as you, writes as you**: name `owner` only for a source of your own.
 
 For other extensions: the message's type is `scheduled-work:words`, and `details.words` holds your text
@@ -111,15 +127,23 @@ alone, with what you quote in it behind `>` (pi-napkin's distill reads it and le
 
 ### Configuration
 
-`<agent dir>/scheduled-work.json` (`PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`). It is read at
-`/listen`, `/reload` and a start of pi.
+Two files, both optional, read at `/listen`, `/reload` and a start of pi:
+
+| file | for |
+|---|---|
+| `<agent dir>/scheduled-work.json` (`PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`) | every project |
+| `.pi/scheduled-work.json` in the folder pi was started in | that project, and only when pi trusts it (`/trust`) |
+
+They are put together as pi does it with `mcp.json`: a trigger in the project's file replaces the one of
+the same name whole; `servers`, `slice` and `owner` count only in yours. This is yours:
 
 ```json
 {
   "servers": {
     "home": {
       "url": "https://home.example.net/_pc/feed/agent/events",
-      "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" }
+      "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" },
+      "owner": "Ana"
     }
   },
   "triggers": [
@@ -128,30 +152,68 @@ alone, with what you quote in it behind `>` (pi-napkin's distill reads it and le
       "server": "home",
       "event": "home-updates.line",
       "name": "Home updates",
-      "owner": "Ana",
       "answer": "Answer: pc-say --ack {id} \"...\""
     }
   ]
 }
 ```
 
+#### In a project's file
+
+A project's file is for everybody who works there, and it can come from somebody you don't know. It holds no address,
+no token and no name: it says what to watch, and **one of your own servers** does the rest.
+
+```json
+{
+  "triggers": [
+    { "type": "event", "server": "home", "event": "home-updates.line", "name": "Home updates",
+      "say": "Something was written in Home updates" }
+  ]
+}
+```
+
+**A helper writes this once in their own `~/.pi/agent/scheduled-work.json`** - where their feed is, where their token
+is, and the name lines are shown under - and then types `/listen`:
+
+```json
+{ "servers": { "home": {
+    "url": "https://home.<alias>.piercloud.net/_pc/feed/agent/events",
+    "headers": { "x-pc-feed-token": "file:~/.config/pc-channel/feed.token" },
+    "owner": "Their Name" } } }
+```
+
+- **A `servers` block in a project's file is refused with a warning**, and so is `owner` on its trigger. Why is worth
+  knowing: an address written there would be a stranger's address, and one written as a *variable* was no better - whoever
+  starts pi decides the environment, and npm, pnpm, yarn and bun put the folder's `package.json` and `.npmrc` into it
+  (`npm run` there can set any variable it likes, including `npm_package_config_url` and even `EDITOR`). So an address
+  and a name come from a file no folder can write.
+- **`say` and `answer` are yours to say.** A trigger of your own file with the same name keeps them: a project's
+  file brings the trigger, yours brings the lines for it, and the same event still comes once.
+- **Not set is no mistake.** A server of yours that waits for a variable that isn't set leaves its trigger quiet, and
+  `/listen` says which variable it waits for. Nothing is asked until somebody types `/listen`.
+- Pi doesn't ask about trust for a folder whose `.pi` has only this file: it calls such a folder trusted. That is why the
+  rule above is what carries this, and why it names nothing.
+
+#### Fields
+
 | field | default | what it is |
 |---|---|---|
 | `slice` | none | the systemd user slice for [schedules](#where-it-lives); a file may hold this alone |
-| `servers` | — | name → `{url, headers, body}`. A header's value may be `file:<path>` or `env:<NAME>`, so a secret never has to be in this file |
+| `servers` | — | **your own file only.** name → `{url, headers, body, owner}`. In `url` and in a header, `${NAME}` is a variable of pi's environment and `${NAME?}` one that may be missing (then the header is left out, or the server isn't asked); a variable is filled by whatever started pi, so a literal address or `file:<path>` is the one no folder can change. A value, or what the variable holds, may be `file:<path>`, so a secret never has to be in this file |
 | `triggers[].type` | — | `"event"`. `at`, `every` and `cron` are made in the chat, see [Schedules](#schedules) |
 | `triggers[].server` | — | the name of an entry under `servers` |
 | `triggers[].event` | — | the event type to ask for |
 | `triggers[].args` | `{}` | arguments for it, if it takes any |
-| `triggers[].name` | the event | what the chat calls the source; `{name}` in `say` becomes it |
-| `triggers[].say` | `Something happened in {name}.` | the line for news without words |
-| `triggers[].owner` | none | your name. Only with it do your words come, see above |
-| `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's |
+| `triggers[].name` | the event | what the chat calls the source; `{name}` in `say` becomes it. One line, 80 characters |
+| `triggers[].say` | `Something happened in {name}.` | the line for news without words. One line, 400 characters; your own file's wins over a project's |
+| `servers[].owner` | none | the name your words come under, one line. Only with it do your words come, see above; it is read only in your own file, and a server that brings somebody's words is https (or this computer) |
+| `triggers[].owner` | none | not read any more: say it on the server. A file that still has one is told so and its words don't come |
+| `triggers[].answer` | none | a line under your words that tells the agent how to answer; `{id}` becomes the line's. One line, 400 characters, and your own file's wins over a project's; one out of a project's file is labelled with that file |
 | `triggers[].hold` | `20` | seconds each question is asked to be held |
 | `triggers[].timeoutSeconds` | `hold + 5` | after this, no answer means the connection is dead (at most 3600) |
 | `triggers[].maxEvents` | `50` | cap on the events one answer may carry |
 
-A mistake in the file is said once, and the rest of the file counts.
+A mistake in a file is said once, and the rest of it counts.
 
 ### What a source answers
 
@@ -193,7 +255,7 @@ npm run typecheck
 
 To try it without installing anything: start a session with an agent directory of its own and put
 the configuration in it, as `scheduled-work.json` beside pi's other files. The session then reads
-that file and nothing of yours:
+that file, and the one of the folder you start it in, and nothing else of yours:
 
 ```sh
 mkdir -p /tmp/pitest/extensions
