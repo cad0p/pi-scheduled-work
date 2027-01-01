@@ -5,11 +5,10 @@
  * The clock is not here (clock.mjs, run by systemd each minute): an open pi only takes what is due for its chat.
  */
 import { execFile } from "node:child_process";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { snapshotBackgroundWork, sessionIdentityForms } from "@cad0p/pi-background-work";
 import { Type } from "typebox";
 import { addJob, isDue, jobsIn, type Job, markLive, newestLive, onPath, removeJob, said, setTimer, stateOf, storeOf, takeDue, tick, type Trigger, wrongWith } from "./clock.mjs";
-import { agentDirectory } from "./config.js";
 import { EVENTS, ghHere, look, sentence } from "./github.mjs";
 
 const DUE_TYPE = "scheduled-work:due";
@@ -88,7 +87,7 @@ function endWhenStuck() {
 
 export function schedules(pi: ExtensionAPI) {
 	if (self.opened && !self.started) endWhenStuck();
-	const agentDir = agentDirectory();
+	const agentDir = getAgentDir();
 	const store = storeOf(agentDir);
 	let stop: (() => void) | undefined;
 	let how: "timer" | "none" | "here" = "none";
@@ -253,7 +252,8 @@ export function schedules(pi: ExtensionAPI) {
 			tools(ctx);
 			const sessionId = ctx.sessionManager.getSessionId();
 			const unmark = markLive(store, sessionId, Date.now());
-			const take = setInterval(() => void deliver(ctx), TAKE_MS);
+			// A run without a screen (pi -p) ends with its own prompt, and what it took would end with it.
+			const take = ctx.hasUI ? setInterval(() => void deliver(ctx), TAKE_MS) : undefined;
 			// An update of the package can have moved what the timer runs, so the unit is looked at once here too.
 			void changed(ctx).catch((error: unknown) => ctx.ui.notify(`Schedules: the timer couldn't be set: ${said(error)}`, "warning"));
 			const own = setInterval(() => {

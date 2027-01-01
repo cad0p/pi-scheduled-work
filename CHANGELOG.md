@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A project can have its own file**, `.pi/scheduled-work.json`, beside `<agent dir>/scheduled-work.json`; the two are
+  put together as pi does it with `mcp.json`. It counts only in a trusted project, and it can't hold an address or name
+  a file of yours: a server's `url` there is one variable, so no token goes where a cloned folder says.
+- `${NAME}` and `${NAME?}` in a server's `url` and headers, as in `mcp.json`. With the `?` a variable that isn't set is
+  no mistake. A variable may hold `file:<path>`. **`env:<NAME>` is gone**: write `${NAME}`.
+- `/listen` says which host each source is at, and a chat that listens says so when nothing is left to listen to.
+- `pi -p` no longer takes a schedule that is due: it would have ended with it.
 - **The listener starts with `/listen`**, in one chat, and goes on there after a reload, a rewind and a restart;
   `/listen off` ends it. Before, every open chat listened. A configuration alone starts nothing any more.
 - **Your words come with the event** from a source that knows your sign-in, with `owner` in the trigger. They are marked

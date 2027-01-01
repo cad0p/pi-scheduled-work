@@ -12,16 +12,11 @@ Both work in a main session only, never in a subagent.
 ## Install
 
 ```sh
-pi install git:github.com/cad0p/pi-scheduled-work@v0.0.0-20261231.0
+pi install npm:@cad0p/pi-scheduled-work@next
 ```
 
-Then `/reload` in a chat that is open. The newest version stands under
-[Releases](https://github.com/cad0p/pi-scheduled-work/releases). `pi remove git:github.com/cad0p/pi-scheduled-work`
-takes it out again; cancel what is scheduled first.
-
-**Limit: not on npm.** npm has only `0.0.0`, an empty placeholder, so `npm:@cad0p/pi-scheduled-work` doesn't work.
-npm refuses what `release.yml` publishes, so each release has a red `publish` job. To mend it, the npm account's
-owner runs `npm trust github @cad0p/pi-scheduled-work --file release.yml --repository cad0p/pi-scheduled-work --allow-publish`.
+Then `/reload` in a chat that is open. The `@next` has to be there: without it npm gives `0.0.0`, an empty
+placeholder. `pi remove npm:@cad0p/pi-scheduled-work` takes it out again; cancel what is scheduled first.
 
 ## Schedules
 
@@ -125,8 +120,15 @@ alone, with what you quote in it behind `>` (pi-napkin's distill reads it and le
 
 ### Configuration
 
-`<agent dir>/scheduled-work.json` (`PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`). It is read at
-`/listen`, `/reload` and a start of pi.
+Two files, both optional, read at `/listen`, `/reload` and a start of pi:
+
+| file | for |
+|---|---|
+| `<agent dir>/scheduled-work.json` (`PI_CODING_AGENT_DIR` when set, else `~/.pi/agent`) | every project |
+| `.pi/scheduled-work.json` in the folder pi was started in | that project, and only when pi trusts it (`/trust`) |
+
+They are put together as pi does it with `mcp.json`: a server or a trigger in the project's file replaces the one of
+the same name whole, and `slice` counts only in the first. This is the first:
 
 ```json
 {
@@ -149,10 +151,37 @@ alone, with what you quote in it behind `>` (pi-napkin's distill reads it and le
 }
 ```
 
+#### In a project's file
+
+A project's file is for everybody who works there, and it can come from somebody you don't know. So it holds nobody's
+address and nobody's token, only the names of variables that each person sets for themselves:
+
+```json
+"home": {
+  "url": "${HOME_FEED_URL?}",
+  "headers": { "x-pc-feed-token": "${HOME_FEED_TOKEN?}" }
+}
+```
+
+```sh
+export HOME_FEED_URL=https://home.example.net/_pc/feed/agent/events
+export HOME_FEED_TOKEN='file:~/.config/pc-channel/feed.token'
+```
+
+- **Not set is no mistake.** With the `?` nothing is asked and nothing is said, until you type `/listen`. Without the
+  `?` it is a warning.
+- **`url` is one variable and nothing around it**, and no header is a `file:`. Anything else is refused with a warning.
+  This way a folder you cloned can't send your token to an address of its own: every address comes from your
+  environment or your own file.
+- It can still name any variable you have, so a token you keep in one can go to another address you keep in one.
+- Pi doesn't ask about trust for a folder whose `.pi` has only this file; the rule above holds all the same.
+
+#### Fields
+
 | field | default | what it is |
 |---|---|---|
 | `slice` | none | the systemd user slice for [schedules](#where-it-lives); a file may hold this alone |
-| `servers` | — | name → `{url, headers, body}`. A header's value may be `file:<path>` or `env:<NAME>`, so a secret never has to be in this file |
+| `servers` | — | name → `{url, headers, body}`. In `url` and in a header, `${NAME}` is a variable and `${NAME?}` one that may be missing (then the header is left out, or the server isn't asked). A value, or what the variable holds, may be `file:<path>`, so a secret never has to be in this file |
 | `triggers[].type` | — | `"event"`. `at`, `every` and `cron` are made in the chat, see [Schedules](#schedules) |
 | `triggers[].server` | — | the name of an entry under `servers` |
 | `triggers[].event` | — | the event type to ask for |
@@ -165,7 +194,7 @@ alone, with what you quote in it behind `>` (pi-napkin's distill reads it and le
 | `triggers[].timeoutSeconds` | `hold + 5` | after this, no answer means the connection is dead (at most 3600) |
 | `triggers[].maxEvents` | `50` | cap on the events one answer may carry |
 
-A mistake in the file is said once, and the rest of the file counts.
+A mistake in a file is said once, and the rest of it counts.
 
 ### What a source answers
 
@@ -207,7 +236,7 @@ npm run typecheck
 
 To try it without installing anything: start a session with an agent directory of its own and put
 the configuration in it, as `scheduled-work.json` beside pi's other files. The session then reads
-that file and nothing of yours:
+that file, and the one of the folder you start it in, and nothing else of yours:
 
 ```sh
 mkdir -p /tmp/pitest/extensions

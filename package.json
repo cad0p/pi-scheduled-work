@@ -9,12 +9,16 @@
     "type": "git",
     "url": "https://github.com/cad0p/pi-scheduled-work.git"
   },
+  "homepage": "https://github.com/cad0p/pi-scheduled-work#readme",
+  "bugs": {
+    "url": "https://github.com/cad0p/pi-scheduled-work/issues"
+  },
   "publishConfig": {
     "access": "public"
   },
   "keywords": [
     "pi-package",
-    "extension",
+    "pi-extension",
     "pi",
     "schedule",
     "event",
@@ -52,7 +56,7 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "@cad0p/pi-background-work": ">=0.0.1-20261028.1 <0.0.1",
+    "@cad0p/pi-background-work": "0.0.2-20261229.1",
     "croner": "^10.0.1"
   }
 }

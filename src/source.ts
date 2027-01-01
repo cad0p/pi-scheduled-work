@@ -17,11 +17,9 @@
  *              asks again, which is the normal case on a laptop on a phone hotspot.
  */
 
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { Server, WatchConfig } from "./config.js";
 import type { EventCursor, EventOccurrence, PollEventsParams, PollEventsResult } from "./events.js";
+import { filled } from "./values.js";
 
 export interface Answered extends PollEventsResult {
 	kind: "answered";
@@ -42,30 +40,6 @@ export interface Dead {
 }
 
 export type Answer = Answered | Refused | Dead;
-
-function expand(path: string): string {
-	return path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
-}
-
-/**
- * A header's value, or the secret it points at.
- *
- * A TOKEN IN THE CONFIG FILE IS A TOKEN IN A FILE THAT IS READ TO BE EDITED: "file:<path>" keeps the
- * credential where the tool that owns it already keeps it, and "env:<NAME>" keeps it out of every
- * file. A value that is neither is sent as it is written.
- */
-export function resolve(value: string): string {
-	const file = value.startsWith("file:") ? expand(value.slice("file:".length)) : "";
-	if (file) {
-		try {
-			return readFileSync(file, "utf-8").trim();
-		} catch {
-			return "";
-		}
-	}
-	if (value.startsWith("env:")) return process.env[value.slice("env:".length)] ?? "";
-	return value;
-}
 
 function oneEvent(raw: unknown): EventOccurrence | undefined {
 	if (typeof raw !== "object" || raw === null) return undefined;
@@ -92,14 +66,14 @@ function count(value: unknown, fallback: number): number {
 export async function poll(config: WatchConfig, cursor: EventCursor, signal: AbortSignal, asks: Pick<PollEventsParams, "hold" | "maxAgeMs" | "delivered" | "chat"> = {}): Promise<Answer> {
 	const headers: Record<string, string> = { "content-type": "application/json" };
 	for (const [name, value] of Object.entries(config.server.headers)) {
-		const sent = resolve(value);
-		if (sent === "" && (value.startsWith("file:") || value.startsWith("env:"))) {
+		const sent = filled(value);
+		if (sent.kind === "value") headers[name] = sent.value;
+		else if (sent.kind === "unread" || !sent.optional) {
 			// A SECRET THAT COULD NOT BE READ IS NOT AN EMPTY HEADER: it is a line that may come back
-			// by itself (the file written later, the variable set later), so this is a dead poll and
-			// not a refused one - and it says so once, in its own words.
-			return { kind: "dead", why: `the secret ${value} could not be read`, credential: true };
+			// by itself (the file written later), so this is a dead poll and not a refused one - and it
+			// says so once, in its own words.
+			return { kind: "dead", why: sent.kind === "unread" ? `the secret in ${sent.path} could not be read` : `the variable ${sent.name} isn't set`, credential: true };
 		}
-		headers[name] = sent;
 	}
 	const body: PollEventsParams & Record<string, unknown> = {
 		...config.server.body,

@@ -1,0 +1,20 @@
+{
+  "servers": {
+    "home": {
+      "url": "${HOME_FEED_URL?}",
+      "headers": {
+        "x-pc-feed-token": "${HOME_FEED_TOKEN?}"
+      }
+    }
+  },
+  "triggers": [
+    {
+      "type": "event",
+      "server": "home",
+      "event": "home-updates.line",
+      "name": "Home updates",
+      "owner": "The owner",
+      "answer": "Answer: pc-say --ack {id} \"...\""
+    }
+  ]
+}

@@ -11,9 +11,15 @@
  *             name a person and the transcript call it, the line the chat is given, and the two
  *             numbers the waiting question is asked with.
  *
- * Read from <agent dir>/scheduled-work.json — the same directory convention pi-background-work uses
- * for its own background-work.json (PI_CODING_AGENT_DIR when set, else ~/.pi/agent). No file, no
- * listener: installing the package changes nothing at all until something is named.
+ * TWO FILES, AS PI HAS THEM: <agent dir>/scheduled-work.json for every project, and .pi/scheduled-work.json in the
+ * session's folder for that one. They are put together as pi does it with its two mcp.json: a server or a trigger of
+ * the project replaces the one of the same name, whole. `slice` counts only in the first, because one timer runs every
+ * chat's schedules. No file, no listener: installing the package changes nothing at all until something is named.
+ *
+ * A PROJECT'S FILE CAN COME FROM SOMEBODY ELSE, and a token of the person's must never go where that file says. So a
+ * server in it has no address and no file of its own: it names a variable, and the person's own environment says which
+ * address that is. ctx.isProjectTrusted() is asked too, but it can't carry this alone: pi asks nobody about a folder
+ * that has only this file in its .pi, and calls it trusted. And nothing here starts by itself: a person types /listen.
  *
  * A CONFIG THAT IS WRONG SAYS SO AND DOES NOTHING ELSE. Every failure here is a warning beside the
  * rest of the file, never a throw: a listener that a typo can crash would take the session's start
@@ -21,17 +27,18 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { sliceOf } from "./clock.mjs";
 import type { EventTrigger, Trigger } from "./trigger.js";
 import { isEventTrigger } from "./trigger.js";
+import { filled } from "./values.js";
 
 /** Where a source is, and how it is authenticated. An adapter, named by a trigger. */
 export interface Server {
 	/** The address that answers an `events/poll`. */
 	url: string;
-	/** Sent with every poll. A value of `file:<path>` or `env:<NAME>` is a secret's address. */
+	/** Sent with every poll, each as src/values.ts fills it then: a secret's place, never the secret. */
 	headers: Record<string, string>;
 	/** Merged into every poll's body, after the event shape's own fields. */
 	body: Record<string, unknown>;
@@ -63,7 +70,12 @@ export interface WatchConfig {
 export interface WatchConfigResult {
 	watch: WatchConfig[];
 	warnings: string[];
+	/** Servers that wait for a variable the person hasn't set. Not a mistake: a project's file is for everybody in it. */
+	unset: string[];
 }
+
+/** What a session says of its project: where it is, and whether pi trusts it. */
+export type Project = Pick<ExtensionContext, "cwd" | "isProjectTrusted">;
 
 const CONFIG_FILE = "scheduled-work.json";
 /** AbortSignal.timeout accepts no more than 2^31-1 ms; an hour is far past any real hold. */
@@ -73,16 +85,6 @@ const DEFAULTS = {
 	hold: 20,
 	maxEvents: 50,
 };
-
-export function agentDirectory(): string {
-	const envDir = process.env.PI_CODING_AGENT_DIR;
-	if (!envDir) return join(homedir(), ".pi", "agent");
-	return envDir === "~" || envDir.startsWith("~/") ? join(homedir(), envDir.slice(1)) : envDir;
-}
-
-export function configPath(): string {
-	return join(agentDirectory(), CONFIG_FILE);
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -96,20 +98,38 @@ function text(value: unknown, fallback: string): string {
 	return typeof value === "string" && value.trim() !== "" ? value : fallback;
 }
 
-function readServers(raw: unknown, warnings: string[]): Map<string, Server> {
-	const servers = new Map<string, Server>();
-	if (raw === undefined) return servers;
+/** One reference and nothing around it: then whoever wrote the file chose no part of the address. */
+const ONLY_A_VARIABLE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\??\}$/;
+
+/** By name. One that waits for a variable is there as the variable's name, one that was refused as undefined. */
+type Servers = Map<string, Server | string | undefined>;
+
+/** Adds a file's servers to `servers`. A refused one leaves what the file before it said. */
+function readServers(raw: unknown, ofProject: boolean, servers: Servers, warnings: string[]): void {
+	if (raw === undefined) return;
 	if (!isRecord(raw)) {
 		warnings.push('"servers" must be an object of name -> { url, headers }.');
-		return servers;
+		return;
 	}
 	for (const [name, value] of Object.entries(raw)) {
+		if (!servers.has(name)) servers.set(name, undefined);
 		if (!isRecord(value)) {
 			warnings.push(`servers.${name}: expected an object with a "url".`);
 			continue;
 		}
-		const url = typeof value.url === "string" ? value.url.trim() : "";
-		if (!/^https?:\/\//.test(url)) {
+		const written = typeof value.url === "string" ? value.url.trim() : "";
+		if (ofProject && !ONLY_A_VARIABLE.test(written)) {
+			warnings.push(`servers.${name}: in a project's file "url" is a variable and nothing else, like \${HOME_FEED_URL?}, so that each person names their own address. It isn't asked.`);
+			continue;
+		}
+		const address = filled(written);
+		if (address.kind === "unset") {
+			if (address.optional) servers.set(name, address.name);
+			else warnings.push(`servers.${name}: the variable ${address.name} isn't set, so it isn't asked.`);
+			continue;
+		}
+		const url = address.kind === "value" ? address.value : "";
+		if (!/^https?:\/\//.test(url) || !URL.canParse(url)) {
 			warnings.push(`servers.${name}: "url" must be an http or https address.`);
 			continue;
 		}
@@ -118,7 +138,8 @@ function readServers(raw: unknown, warnings: string[]): Map<string, Server> {
 			warnings.push(`servers.${name}: "headers" must be an object of name -> value, so none is sent.`);
 		} else if (isRecord(value.headers)) {
 			for (const [header, sent] of Object.entries(value.headers)) {
-				if (typeof sent === "string") headers[header] = sent;
+				if (typeof sent === "string" && ofProject && sent.startsWith("file:")) warnings.push(`servers.${name}: a project's file can't name a file of yours, so the header ${header} is left out. Name a variable, like \${HOME_FEED_TOKEN?}.`);
+				else if (typeof sent === "string") headers[header] = sent;
 				else warnings.push(`servers.${name}: the header ${header} is not a string, so it is left out.`);
 			}
 		}
@@ -129,7 +150,6 @@ function readServers(raw: unknown, warnings: string[]): Map<string, Server> {
 		}
 		servers.set(name, { url, headers, body: isRecord(value.body) ? (value.body as Record<string, unknown>) : {} });
 	}
-	return servers;
 }
 
 /** Whether nobody on the way can write: https, or this computer. */
@@ -142,8 +162,7 @@ function safe(address: string): boolean {
 	}
 }
 
-function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warnings: string[]): WatchConfig | undefined {
-	const where = `triggers[${at}]`;
+function oneWatch(entry: unknown, where: string, servers: Servers, warnings: string[], unset: string[]): WatchConfig | undefined {
 	if (!isRecord(entry)) {
 		warnings.push(`${where}: expected an object.`);
 		return undefined;
@@ -164,8 +183,13 @@ function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warn
 		return undefined;
 	}
 	const server = servers.get(trigger.server);
+	if (typeof server === "string") {
+		unset.push(`${name}: ${server} isn't set`);
+		return undefined;
+	}
 	if (!server) {
-		warnings.push(`${where} (${name}): no server is named "${trigger.server}" under "servers".`);
+		// Why it was refused has been said.
+		if (!servers.has(trigger.server)) warnings.push(`${where} (${name}): no server is named "${trigger.server}" under "servers".`);
 		return undefined;
 	}
 	const hold = number(entry.hold, DEFAULTS.hold);
@@ -194,27 +218,52 @@ function oneWatch(entry: unknown, at: number, servers: Map<string, Server>, warn
 	};
 }
 
-export function readConfig(path = configPath()): WatchConfigResult {
-	const warnings: string[] = [];
-	if (!existsSync(path)) return { watch: [], warnings };
-	let parsed: unknown;
+/** A file's object, {} when there is none, undefined when it can't be read. */
+function readFile(path: string, warnings: string[]): Record<string, unknown> | undefined {
+	if (!existsSync(path)) return {};
 	try {
-		parsed = JSON.parse(readFileSync(path, "utf-8"));
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf-8").replace(/^\uFEFF/, ""));
+		if (isRecord(parsed) && (parsed.triggers === undefined || Array.isArray(parsed.triggers))) return parsed;
+		warnings.push(`Ignoring ${path}: expected an object, with "triggers" as a list.`);
 	} catch (error) {
-		return { watch: [], warnings: [`Ignoring ${path}: ${error instanceof Error ? error.message : String(error)}`] };
+		warnings.push(`Ignoring ${path}: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	const { slice, wrong } = sliceOf(agentDirectory());
-	if (wrong !== undefined) warnings.push(`${path}: ${wrong}`);
-	// A file that only names the slice listens to nothing.
-	if (slice !== undefined && isRecord(parsed) && parsed.triggers === undefined) return { watch: [], warnings };
-	if (!isRecord(parsed) || !Array.isArray(parsed.triggers)) {
-		return { watch: [], warnings: [...warnings, `Ignoring ${path}: expected an object with a "triggers" list.`] };
+	return undefined;
+}
+
+export function readConfig(project: Project): WatchConfigResult {
+	const warnings: string[] = [];
+	const unset: string[] = [];
+	const servers: Servers = new Map();
+	const triggers = new Map<string, { entry: unknown; where: string }>();
+	const own = join(getAgentDir(), CONFIG_FILE);
+	for (const { path, ofProject } of [
+		{ path: own, ofProject: false },
+		{ path: join(project.cwd, CONFIG_DIR_NAME, CONFIG_FILE), ofProject: true },
+	]) {
+		if (ofProject && !project.isProjectTrusted()) {
+			if (existsSync(path)) warnings.push(`Ignoring ${path}: this project isn't trusted (/trust).`);
+			continue;
+		}
+		const found: string[] = [];
+		const parsed = readFile(path, warnings);
+		if (ofProject && parsed?.slice !== undefined) found.push(`"slice" counts only in ${own}, because one timer runs every chat's schedules.`);
+		if (!ofProject) {
+			const { wrong } = sliceOf(getAgentDir());
+			if (wrong !== undefined) found.push(wrong);
+		}
+		readServers(parsed?.servers, ofProject, servers, found);
+		const here = new Set<string>();
+		for (const [at, entry] of (Array.isArray(parsed?.triggers) ? parsed.triggers : []).entries()) {
+			const name = isRecord(entry) ? text(entry.name, text(entry.event, "")) : "";
+			const where = `${path}: triggers[${at}]`;
+			// What a chat has of a source is kept under its name.
+			if (name !== "" && here.has(name)) found.push(`two triggers are called "${name}", so the second is left out. Give it a "name".`);
+			else triggers.set(name === "" ? where : name, { entry, where });
+			here.add(name);
+		}
+		warnings.push(...found.map((one) => `${path}: ${one}`));
 	}
-	const servers = readServers(parsed.servers, warnings);
-	const watch: WatchConfig[] = [];
-	parsed.triggers.forEach((entry, at) => {
-		const one = oneWatch(entry, at, servers, warnings);
-		if (one) watch.push(one);
-	});
-	return { watch, warnings };
+	const watch = [...triggers.values()].flatMap(({ entry, where }) => oneWatch(entry, where, servers, warnings, unset) ?? []);
+	return { watch, warnings, unset };
 }

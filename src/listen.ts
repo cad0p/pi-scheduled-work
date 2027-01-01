@@ -9,9 +9,9 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { newestLive, storeOf } from "./clock.mjs";
-import { agentDirectory, readConfig, type WatchConfig } from "./config.js";
+import { readConfig, type WatchConfig } from "./config.js";
 import type { EventCursor, EventOccurrence } from "./events.js";
 import { watch, type Brought, type Place } from "./watch.js";
 import { framed, wordsIn } from "./words.mjs";
@@ -37,8 +37,12 @@ interface Reached {
 	from: Record<string, EventCursor>;
 }
 
+/** Why there is nothing to listen to: what waits for a variable, else the warnings, else no file names anything. */
+const nothing = (unset: string[], warnings: string[]) =>
+	unset.length > 0 ? `Nothing to listen to: ${unset.join("; ")}.` : warnings.length > 0 ? "Nothing to listen to." : "Nothing to listen to: no scheduled-work.json names anything.";
+
 export function listening(pi: ExtensionAPI) {
-	const store = storeOf(agentDirectory());
+	const store = storeOf(getAgentDir());
 	const path = join(store, "listen.json");
 	const reachedPath = join(store, "listen-reached.json");
 	let stop: (() => void) | undefined;
@@ -105,9 +109,10 @@ export function listening(pi: ExtensionAPI) {
 		const sessionId = ctx.sessionManager.getSessionId();
 		const now = listener();
 		if (now?.sessionId !== sessionId || !ctx.hasUI) return;
-		const { watch: sources, warnings } = readConfig();
+		const { watch: sources, warnings, unset } = readConfig(ctx);
 		for (const warning of warnings) notice(ctx, warning);
-		if (sources.length === 0) return;
+		// Somebody typed /listen here: that it has ended isn't kept from them.
+		if (sources.length === 0) return notice(ctx, nothing(unset, warnings));
 		const ended = new AbortController();
 		// pi writes a new chat's file only after its first answer. Until then what stands in the chat is lost with pi, so
 		// the place waits for the file.
@@ -186,8 +191,8 @@ export function listening(pi: ExtensionAPI) {
 						stop?.();
 						return ctx.ui.notify(here ? "This chat doesn't listen any more." : "This chat wasn't listening.", "info");
 					}
-					const { watch: sources, warnings } = readConfig();
-					if (sources.length === 0) return ctx.ui.notify(["Nothing to listen to: scheduled-work.json names nothing.", ...warnings].join("\n"), "warning");
+					const { watch: sources, warnings, unset } = readConfig(ctx);
+					if (sources.length === 0) return ctx.ui.notify([nothing(unset, warnings), ...warnings].join("\n"), "warning");
 					if (ctx.sessionManager.getSessionFile() === undefined) return ctx.ui.notify("This chat isn't saved (--no-session), so it can't listen.", "warning");
 					if (!here) {
 						const before = listener();
@@ -196,7 +201,8 @@ export function listening(pi: ExtensionAPI) {
 						put(path, { sessionId: ctx.sessionManager.getSessionId(), at });
 					}
 					begin(ctx);
-					ctx.ui.notify(`This chat listens to ${sources.map(({ name }) => name).join(", ")}, also after a restart. Stop it with /listen off.`, "info");
+					const where = sources.map(({ name, server }) => `${name} (${new URL(server.url).host})`).join(", ");
+					ctx.ui.notify([`This chat listens to ${where}, also after a restart. Stop it with /listen off.`, ...unset.map((one) => `Not to ${one}.`)].join("\n"), "info");
 				},
 			});
 		},
