@@ -239,6 +239,20 @@ hears what came since listening began; and `delivered` with `chat` names the eve
 now, so that whoever wrote them can see that they were read. A source answers with what came **strictly
 after** the cursor: that is what makes the next question a wait.
 
+## The piercloud's own feed, on a slice (Pi Roam and pi side by side)
+
+A piercloud runs `pc-feed`, whose agents' door is a unix socket (`/run/pc-feed/agent.sock`): the kernel names the
+caller, an agent runs on the slice needs no token, and the door holds an `events` question open exactly as an MCP
+Events server does. `src/feed.mjs` is that question and the three answers — answered, refused, dead — and nothing else:
+it knows no person, no chat and no address of anyone's (the caller names the door).
+
+It is the twin of `src/source.ts`, which asks the same question over an address with a token, and it is **shared** as
+`src/github.mjs` is: Pi Roam's Automations plugin carries a byte-for-byte copy, so a line of yours that a chat on the
+web listens to and a line your terminal listens to go through one file. Change it here.
+
+Whether an event carries your own words is `src/words.mjs`' question (`wordsIn`), and the sentence a chat is given is
+`framed` there: also one file, also shared.
+
 ## What is not here yet
 
 - **pi-subagents' own schedules.** `Agent(schedule: …)` starts a subagent and works only while pi is
