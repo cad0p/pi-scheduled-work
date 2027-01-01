@@ -193,3 +193,52 @@ export function ask(where, cursor = null, signal, asks = {}) {
 		asked.end(said);
 	});
 }
+
+
+/**
+ * The names this door knows the person by (a `health` read). Empty when it does not answer: a caller then says what it
+ * can without a name, and asks again later.
+ *
+ * @param {string} door
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<string[]>}
+ */
+export function names(door, signal) {
+	return new Promise((resolve) => {
+		let settled = false;
+		/** @param {string[]} answer */
+		const end = (answer) => {
+			if (settled) return;
+			settled = true;
+			asked?.destroy();
+			resolve(answer);
+		};
+		const asked = request({ socketPath: door, path: "/health", method: "GET", timeout: 10_000 }, (answer) => {
+			/** @type {Buffer[]} */
+			const parts = [];
+			let size = 0;
+			answer.on("data", (part) => {
+				size += part.length;
+				if (size > MOST_BYTES) end([]);
+				else parts.push(part);
+			});
+			answer.on("error", () => end([]));
+			answer.on("end", () => {
+				try {
+					const said = JSON.parse(Buffer.concat(parts).toString("utf8"));
+					const his = said?.hisNames;
+					end(Array.isArray(his) ? his.filter((one) => typeof one === "string" && one.trim() !== "") : []);
+				} catch {
+					end([]);
+				}
+			});
+		});
+		asked.on("timeout", () => end([]));
+		asked.on("error", () => end([]));
+		if (signal) {
+			if (signal.aborted) end([]);
+			else signal.addEventListener("abort", () => end([]), { once: true });
+		}
+		asked.end();
+	});
+}
