@@ -9,8 +9,10 @@
  * specification/beta/events/events.mdx") and the released specification remains normative. When
  * that schema changes, this file changes with it in one commit, which is why nothing else in this
  * package declares a field name of its own. What is left out is what this package does not use:
- * the JSON-RPC envelopes, the push/webhook variants, the event TYPE catalogue, the subscription
- * capability, and the optional per-occurrence `_meta` (this package reads no metadata).
+ * the JSON-RPC envelopes, the webhook variant, the event TYPE catalogue, the subscription
+ * capability, and the optional per-occurrence `_meta` (this package reads no metadata). The
+ * PUSH half is here since 2027-01-02 (src/source.ts's stream, and src/feed.mjs's): a door that
+ * holds a question can be told a line the moment it is written, which a poll cannot.
  *
  * Read the three fields that carry the design:
  *   - eventId  is stable per upstream event, so THE SAME EVENT TWICE IS DROPPED by whoever keeps a
@@ -88,6 +90,62 @@ export interface PollEventsParams {
 
 	/** The chat they are in: its session id. */
 	chat?: string;
+}
+
+/**
+ * `events/stream`'s parameters: a subscription's own fields and one this package's doors add.
+ *
+ * The extension's push request has no "hold this question open" parameter, for the reason the
+ * poll's deviation ONE gives: a STREAM is the connection, so there is nothing to hold. `heartbeatMs`
+ * is the extension's own suggestion, and the door's GRANT on the active notification is what counts.
+ */
+export interface StreamEventsParams {
+	/** Event type name. */
+	name: string;
+
+	/** Subscription arguments, valid against the event type's `inputSchema`. */
+	arguments?: { [key: string]: unknown };
+
+	/** Where to start. Absent is the same as `null`: start from now. */
+	cursor?: EventCursor;
+
+	/**
+	 * Do not replay events older than this many milliseconds. The extension ignores it when the
+	 * cursor is `null`; a door may honour it there instead, and it says so on the active
+	 * notification with `truncated`.
+	 */
+	maxAgeMs?: number;
+
+	/** Suggested heartbeat interval in milliseconds. The server's grant is authoritative. */
+	heartbeatMs?: number;
+}
+
+/**
+ * `notifications/events/active`'s params: what a door says first, and again after a gap.
+ *
+ * Its CURSOR is the position delivery starts from, so a stream that is told "nothing yet" still
+ * leaves its caller able to resume without having lost what happened in between.
+ */
+export interface EventsActiveParams {
+	/** The position delivery starts from. */
+	cursor: EventCursor;
+
+	/** True when delivery started later than the supplied cursor: events were skipped. */
+	truncated: boolean;
+
+	/** The granted heartbeat interval in milliseconds. */
+	heartbeatMs: number;
+}
+
+/**
+ * `notifications/events/heartbeat`'s params: the place the door has looked up to.
+ *
+ * It is a KEEPALIVE AND A POSITION AT ONCE (the extension's own words): a caller may resume from
+ * it, and a missing one is how a caller notices that the connection is not there.
+ */
+export interface EventsHeartbeatParams {
+	/** The position the server has checked up to. */
+	cursor: EventCursor;
 }
 
 /** What an `events/poll` answers. */

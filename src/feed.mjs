@@ -109,7 +109,7 @@ function oneEvent(raw) {
  * @param {Record<string, string>} [where.headers] Extra headers, for a door that wants them (a machine's token).
  * @param {string | null} [cursor] Where to start. null: now, and maxAgeMs may reach back.
  * @param {AbortSignal} [signal]
- * @param {{hold?: number, maxAgeMs?: number, maxEvents?: number, delivered?: string[], chat?: string}} [asks]
+ * @param {{hold?: number, maxAgeMs?: number, maxEvents?: number, delivered?: string[], chat?: string, project?: string}} [asks]
  *   What this chat has of the answer: the events that stand in it now, and which chat that is.
  * @returns {Promise<Answer>}
  */
@@ -124,6 +124,10 @@ export function ask(where, cursor = null, signal, asks = {}) {
 		...(asks.maxAgeMs === undefined ? {} : { maxAgeMs: asks.maxAgeMs }),
 		...(asks.delivered === undefined || asks.delivered.length === 0 ? {} : { delivered: asks.delivered }),
 		...(asks.chat === undefined ? {} : { chat: asks.chat }),
+		// THE FOLDER THE ASKING CHAT STANDS IN (lane guest-updates-b): a guest's line is handed only to a chat that names the
+		// folder whose Updates it was written in, and an absent one is a question about nobody's folder (the owner's lines come
+		// either way, so an older caller loses nothing).
+		...(asks.project === undefined || asks.project === "" ? {} : { project: asks.project }),
 	};
 	const said = JSON.stringify(body);
 	const startedAt = Date.now();
@@ -236,6 +240,253 @@ export function ask(where, cursor = null, signal, asks = {}) {
 			aborted = () => end({ kind: "dead", why: "the session closed" });
 			if (signal.aborted) aborted();
 			else signal.addEventListener("abort", aborted, { once: true });
+		}
+		asked.end(said);
+	});
+}
+
+/**
+ * @typedef {object} Opened
+ * @property {"open"} kind
+ * @property {() => void} stop Ends this stream. The cursor the last callback named is where a new one starts.
+ */
+/** @typedef {Opened | Refused | Dead} Opening */
+
+/** How long a stream may go silent before the connection is called not there: the door's granted heartbeat, times this. */
+const SILENCE = 3;
+
+/**
+ * ONE OPEN CONNECTION, AND EVERY LINE PUSHED THE MOMENT ITS WRITE COMMITS (the events extension's events/stream).
+ *
+ * WHY IT EXISTS: ask() above is a held QUESTION. The door can only look at its own store on a clock, so a line waits up to
+ * one look for its row and a row waits for the rows asked before it. This is the extension's own PUSH half, and nothing
+ * here waits on a clock: the write wakes the door (a condition inside its own process), so a line is on the wire in the
+ * time a socket takes to carry it.
+ *
+ * THE SHAPE IS THE EXTENSION'S (src/events.ts is that file's copy for the poll; these are the push frames of the same
+ * file, field for field):
+ *   notifications/events/active     cursor, truncated, heartbeatMs - first, and it is what "open" means here;
+ *   notifications/events/event      eventId, name, timestamp, data, cursor - one per line, in order;
+ *   notifications/events/heartbeat  cursor - nothing was written, and where the door has looked up to;
+ *   notifications/events/error      error - recoverable: the stream stays open and this package says nothing of its own;
+ *   notifications/events/terminated error - the door ended this subscription, and a new one starts at the cursor.
+ *
+ * THE THREE ANSWERS ARE ask()'s THREE, AND THEY MEAN THE SAME THING, because a caller must be able to fall back on them:
+ *   open     - the door holds this verb, and it is holding the connection. Everything after this arrives through hands.
+ *   refused  - a 4xx before the first frame: this door does not hold an events/stream at all, which is what a feed that
+ *              has not been given it says. The caller asks with ask() instead, exactly as it did before this existed.
+ *   dead     - no stream: a missing socket, a drop, a timeout, a 5xx, or too many streams. Worth asking again later.
+ *
+ * WHAT THIS PACKAGE NEVER DOES: parse the cursor. It is a subscription position and it is the door's, so it is handed to
+ * the caller as it came and given back unchanged.
+ *
+ * @param {object} where
+ * @param {string} where.door The socket's path.
+ * @param {string} where.event The event type asked for (a plain feed's line is EVENT_NAME).
+ * @param {number} [where.heartbeatMs] What this caller would like between heartbeats; the door's grant is what counts.
+ * @param {number} [where.timeoutSeconds] The longest the door may take to OPEN the stream.
+ * @param {boolean} [where.words] Ask for the person's own words with each event (default true).
+ * @param {Record<string, string>} [where.headers] Extra headers, for a door that wants them (a machine's token).
+ * @param {string | null} [cursor] Where to start. null (and "") is "now": nothing is replayed.
+ * @param {AbortSignal} [signal]
+ * @param {{maxAgeMs?: number}} [asks] Do not replay anything older than this, and the door says when it could not.
+ * @param {object} [hands]
+ * @param {(active: {cursor: string | null, truncated: boolean, heartbeatMs: number}) => void} [hands.onActive]
+ * @param {(event: Occurrence, opened: {truncated: boolean}) => void} [hands.onEvent] One line, in the order written.
+ * @param {(cursor: string | null) => void} [hands.onHeartbeat] The place the door has looked up to: a cursor to resume from.
+ * @param {(ended: Refused | Dead) => void} [hands.onEnd] The stream stopped after it was open. kind "dead" is worth a
+ *   new stream from the last cursor; a Refused cannot happen here and is passed on all the same.
+ * @returns {Promise<Opening>}
+ */
+export function stream(where, cursor = null, signal, asks = {}, hands = {}) {
+	const body = {
+		name: where.event,
+		...(where.words === false ? {} : { arguments: { words: true } }),
+		cursor: cursor === "" ? null : cursor,
+		// THIS CALLER'S NAME FOR THIS ONE STREAM, which is the extension's own subscriptionId: the frames carry it back, so
+		// a log that shows two streams shows which is which. Never a secret and never a place: any short name will do.
+		id: "pi-scheduled-work-" + Math.random().toString(36).slice(2, 10),
+		...(asks.maxAgeMs === undefined ? {} : { maxAgeMs: asks.maxAgeMs }),
+		...(where.heartbeatMs === undefined ? {} : { heartbeatMs: where.heartbeatMs }),
+	};
+	const said = JSON.stringify(body);
+	const opening = Math.max(1, Math.min(where.timeoutSeconds ?? 30, 3600));
+
+	return new Promise((resolve) => {
+		/** @type {import("node:http").ClientRequest} */
+		let asked;
+		let settled = false;
+		let live = false;
+		let stopped = false;
+		/** @type {number} */
+		let silenceMs = opening * 1000;
+		/** @type {NodeJS.Timeout | undefined} */
+		let silence;
+		/** What the door said about delivery in its first frame, so every later event is read the same way. */
+		const start = { truncated: false };
+		/** Frames in, one at a time: a chunk boundary is not a frame boundary. */
+		let buffered = "";
+
+		/** @param {Refused | Dead} answer */
+		const stopWith = (answer) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(silence);
+			signal?.removeEventListener("abort", abort);
+			asked?.destroy();
+			resolve(answer);
+		};
+		/** The stream is over after it was open. Never a second time, and never a resolve: an opening is one answer. */
+		/** @param {Refused | Dead} answer */
+		const endWith = (answer) => {
+			if (stopped) return;
+			stopped = true;
+			settled = true;
+			clearTimeout(silence);
+			signal?.removeEventListener("abort", abort);
+			asked?.destroy();
+			hands.onEnd?.(answer);
+		};
+		/** A connection that says nothing is not a connection: the door promised a heartbeat and this is the bound on it. */
+		const waitAgain = () => {
+			if (stopped) return;
+			clearTimeout(silence);
+			silence = setTimeout(() => {
+				endWith({ kind: "dead", why: "the stream said nothing for " + Math.round(silenceMs / 1000) + "s (it is not there)" });
+			}, silenceMs);
+			silence.unref?.();
+		};
+		/** @param {string} frame One SSE frame's body, its data lines joined. */
+		const oneFrame = (frame) => {
+			/** @type {any} */
+			let told;
+			try {
+				told = JSON.parse(frame);
+			} catch {
+				// NOT A FRAME THIS PACKAGE KNOWS: the extension says a client ignores what it does not understand, and a
+				// stream that died on one unknown line would be a stream that cannot be extended.
+				return;
+			}
+			const params = told?.params;
+			if (typeof params !== "object" || params === null) return;
+			if (told.method === "notifications/events/active") {
+				const granted = typeof params.heartbeatMs === "number" && params.heartbeatMs > 0 ? params.heartbeatMs : 0;
+				if (granted > 0) silenceMs = granted * SILENCE;
+				start.truncated = params.truncated === true;
+				// THE DOOR'S GRANT IS WHAT IS USED, and not what was asked for: the extension says so in that field's words.
+				waitAgain();
+				if (!live) {
+					live = true;
+					settled = true;
+					signal?.removeEventListener("abort", abort);
+					resolve({ kind: "open", stop });
+				}
+				hands.onActive?.({
+					cursor: typeof params.cursor === "string" ? params.cursor : null,
+					truncated: start.truncated,
+					heartbeatMs: granted,
+				});
+				return;
+			}
+			if (told.method === "notifications/events/event") {
+				const event = oneEvent(params);
+				if (event === undefined) return;
+				waitAgain();
+				hands.onEvent?.(event, start);
+				return;
+			}
+			if (told.method === "notifications/events/heartbeat") {
+				waitAgain();
+				hands.onHeartbeat?.(typeof params.cursor === "string" ? params.cursor : null);
+				return;
+			}
+			if (told.method === "notifications/events/terminated") {
+				// THE DOOR ENDED THIS SUBSCRIPTION AND SAID WHY. A new one starts at the cursor this caller kept, so it is
+				// "dead" and not a refusal: it is not a door that lacks the verb.
+				endWith({ kind: "dead", why: trouble(params.error?.message, "the door ended the stream") });
+			}
+			// notifications/events/error is recoverable and the extension says the stream stays open: nothing to do, and
+			// deliberately nothing printed, because a chat is not the place for a door's internal trouble.
+		};
+		const abort = () => stopWith({ kind: "dead", why: "the session closed" });
+
+		asked = request(
+			{
+				socketPath: where.door,
+				path: "/events/stream",
+				method: "POST",
+				headers: { "content-type": "application/json", accept: "text/event-stream", "content-length": Buffer.byteLength(said), ...(where.headers ?? {}) },
+			},
+			(answer) => {
+				const status = answer.statusCode ?? 0;
+				if (status >= 400 && status < 600) {
+					/** @type {Buffer[]} */
+					const body = [];
+					let size = 0;
+					const decide = () => {
+						/** @type {any} */
+						let parsed;
+						try {
+							parsed = JSON.parse(Buffer.concat(body).toString("utf8"));
+						} catch {
+							parsed = undefined;
+						}
+						const why = trouble(parsed?.error, "the door answered " + status);
+						if (TRANSIENT.has(status)) stopWith({ kind: "dead", why, credential: status === 401 || status === 403 });
+						else if (status >= 500) stopWith({ kind: "dead", why });
+						else stopWith({ kind: "refused", why });
+					};
+					answer.on("data", (part) => {
+						size += part.length;
+						if (size > 64 * 1024) answer.destroy();
+						else body.push(part);
+					});
+					answer.on("error", decide);
+					answer.on("end", decide);
+					return;
+				}
+				waitAgain();
+				answer.setEncoding("utf8");
+				answer.on("data", (part) => {
+					buffered += part;
+					// A FRAME ENDS AT A BLANK LINE, whatever line ending the door chose to use.
+					for (;;) {
+						const at = buffered.search(/\r?\n\r?\n/);
+						if (at < 0) break;
+						const ended = buffered.slice(at).match(/^\r?\n\r?\n/);
+						const frame = buffered.slice(0, at);
+						buffered = buffered.slice(at + (ended === null ? 0 : ended[0].length));
+						const data = frame
+							.split(/\r?\n/)
+							.filter((line) => line.startsWith("data:"))
+							.map((line) => line.slice(5).replace(/^ /, ""))
+							.join("\n");
+						// A COMMENT (":") or a frame with no data is SSE's own keepalive and carries nothing.
+						if (data !== "") oneFrame(data);
+					}
+				});
+				answer.on("error", () => endWith({ kind: "dead", why: "the stream was cut off" }));
+				answer.on("end", () => endWith({ kind: "dead", why: "the stream ended" }));
+			},
+		);
+		asked.on("error", (error) => {
+			const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+			const why = code === "ENOENT" || code === "ECONNREFUSED" ? "the feed's door for agents is not there" : trouble(error instanceof Error ? error.message : String(error), "the stream could not be opened");
+			if (live) endWith({ kind: "dead", why });
+			else stopWith({ kind: "dead", why });
+		});
+		/** Ends this stream. The cursor the last callback named is where the next one starts. */
+		function stop() {
+			if (stopped) return;
+			stopped = true;
+			settled = true;
+			clearTimeout(silence);
+			signal?.removeEventListener("abort", abort);
+			asked?.destroy();
+		}
+		if (signal) {
+			if (signal.aborted) abort();
+			else signal.addEventListener("abort", abort, { once: true });
 		}
 		asked.end(said);
 	});
