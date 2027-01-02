@@ -18,7 +18,7 @@
  */
 
 import type { Server, WatchConfig } from "./config.js";
-import type { EventCursor, EventOccurrence, PollEventsParams, PollEventsResult } from "./events.js";
+import type { EventCursor, EventOccurrence, EventsActiveParams, PollEventsParams, PollEventsResult, StreamEventsParams } from "./events.js";
 import { filled } from "./values.js";
 
 export interface Answered extends PollEventsResult {
@@ -67,6 +67,196 @@ const TRANSIENT = new Set([401, 403, 408, 425, 429]);
 
 function count(value: unknown, fallback: number): number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** What a stream says as it arrives, and it is the events extension's own push frames (src/events.ts). */
+export interface StreamHands {
+	/** The position delivery starts from, and the heartbeat the server granted. */
+	onActive?(active: EventsActiveParams): void;
+	/** One line, in the order the server wrote them. */
+	onEvent?(event: EventOccurrence, opened: { readonly truncated: boolean }): void;
+	/** The place the server has looked up to: a cursor to resume from. */
+	onHeartbeat?(cursor: EventCursor): void;
+	/** The stream stopped after it was open: "dead" is worth a new one from the last cursor. */
+	onEnd?(ended: Dead): void;
+}
+
+/** An open stream. The cursor the last callback named is where a new one starts. */
+export interface Opened {
+	kind: "open";
+	stop(): void;
+}
+
+/** How long a stream may go silent before the connection is called not there: the granted heartbeat, times this. */
+const SILENCE = 3;
+
+/**
+ * ONE OPEN CONNECTION, AND EVERY LINE PUSHED THE MOMENT ITS WRITE COMMITS (the events extension's
+ * events/stream).
+ *
+ * poll() above is a held QUESTION, and a door can only look at its own store on a clock. This is
+ * the extension's own PUSH half: the door is told a line the moment its write commits, so nothing
+ * here waits on a clock.
+ *
+ * THE THREE ANSWERS ARE poll()'s THREE, and they mean the same thing, because a caller must be able
+ * to fall back on them: "open" is a door that holds this verb and is holding the connection,
+ * "refused" is one that does not have it at all (and the caller polls instead), and "dead" is a
+ * fault, worth asking again later.
+ */
+export async function stream(
+	config: WatchConfig,
+	cursor: EventCursor,
+	signal: AbortSignal,
+	asks: Pick<StreamEventsParams, "maxAgeMs">,
+	hands: StreamHands,
+): Promise<Opened | Refused | Dead> {
+	const headers: Record<string, string> = { "content-type": "application/json", accept: "text/event-stream" };
+	for (const [name, value] of Object.entries(config.server.headers)) {
+		const sent = filled(value);
+		if (sent.kind === "value") headers[name] = sent.value;
+		else if (sent.kind === "unread" || !sent.optional) {
+			return { kind: "dead", why: sent.kind === "unread" ? "the secret in " + sent.path + " could not be read" : "the variable " + sent.name + " isn't set", credential: true };
+		}
+	}
+	const body: StreamEventsParams & Record<string, unknown> = {
+		...config.server.body,
+		name: config.trigger.event,
+		...(config.trigger.args || config.owner ? { arguments: { ...config.trigger.args, ...(config.owner ? { words: true } : {}) } } : {}),
+		cursor: cursor === "" ? null : cursor,
+		...asks,
+	};
+	const opening = Math.max(1, Math.min(config.timeoutSeconds, 3600));
+	/** A connection that says nothing is not a connection: the door promised a heartbeat and this is its bound. */
+	let silenceMs = opening * 1000;
+	const whole = new AbortController();
+	const closed = () => whole.abort();
+	signal.addEventListener("abort", closed, { once: true });
+
+	let response: Response;
+	try {
+		response = await fetch(config.server.url, {
+			method: "POST",
+			headers,
+			body: JSON.stringify(body),
+			redirect: "error",
+			signal: AbortSignal.any([whole.signal, AbortSignal.timeout(opening * 1000)]),
+		});
+	} catch (error) {
+		signal.removeEventListener("abort", closed);
+		if (signal.aborted) return { kind: "dead", why: "the session closed" };
+		return { kind: "dead", why: withoutCredential(error instanceof Error ? error.message : String(error)) };
+	}
+	if (TRANSIENT.has(response.status)) {
+		await response.body?.cancel();
+		signal.removeEventListener("abort", closed);
+		return { kind: "dead", why: "the server answered " + response.status, credential: response.status === 401 || response.status === 403 };
+	}
+	if (response.status >= 400 && response.status < 500) {
+		await response.body?.cancel();
+		signal.removeEventListener("abort", closed);
+		return { kind: "refused", why: "the server answered " + response.status + ", so it does not hold this question" };
+	}
+	if (!response.ok || response.body === null) {
+		await response.body?.cancel();
+		signal.removeEventListener("abort", closed);
+		return { kind: "dead", why: "the server answered " + response.status };
+	}
+
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	const start = { truncated: false };
+	let buffered = "";
+	let stopped = false;
+	let silence: ReturnType<typeof setTimeout> | undefined;
+	const quiet = () => {
+		clearTimeout(silence);
+		silence = setTimeout(() => {
+			void reader.cancel().catch(() => undefined);
+			hands.onEnd?.({ kind: "dead", why: "the stream said nothing for " + Math.round(silenceMs / 1000) + "s (it is not there)" });
+		}, silenceMs);
+	};
+	quiet();
+	function stop(): void {
+		stopped = true;
+		clearTimeout(silence);
+		signal.removeEventListener("abort", closed);
+		void reader.cancel().catch(() => undefined);
+		whole.abort();
+	}
+	// THE READING OUTLIVES THIS CALL: the open answer is handed back by the first frame and the rest arrives through
+	// hands. A stream that returned only once it ended would be a poll with extra steps.
+	return new Promise<Opened | Refused | Dead>((resolve) => {
+		let told = false;
+		const pump = async (): Promise<void> => {
+			for (;;) {
+				const { value, done } = await reader.read();
+				if (done) {
+					clearTimeout(silence);
+					signal.removeEventListener("abort", closed);
+					if (!told) resolve({ kind: "dead", why: "the stream ended before it said anything" });
+					else hands.onEnd?.({ kind: "dead", why: "the stream ended" });
+					return;
+				}
+				buffered += decoder.decode(value, { stream: true });
+				for (;;) {
+					const at = buffered.search(/\r?\n\r?\n/);
+					if (at < 0) break;
+					const blank = buffered.slice(at).match(/^\r?\n\r?\n/);
+					const frame = buffered.slice(0, at);
+					buffered = buffered.slice(at + (blank === null ? 0 : blank[0].length));
+					const said = frame
+						.split(/\r?\n/)
+						.filter((line) => line.startsWith("data:"))
+						.map((line) => line.slice(5).replace(/^ /, ""))
+						.join("\n");
+					if (said === "") continue;
+					let read: unknown;
+					try {
+						read = JSON.parse(said);
+					} catch {
+						continue;
+					}
+					const one = read as { method?: unknown; params?: Record<string, unknown> };
+					const params = one.params;
+					if (typeof params !== "object" || params === null) continue;
+					const method = one.method;
+					if (method === "notifications/events/active") {
+						const granted = typeof params.heartbeatMs === "number" && params.heartbeatMs > 0 ? params.heartbeatMs : 0;
+						if (granted > 0) silenceMs = granted * SILENCE;
+						start.truncated = params.truncated === true;
+						quiet();
+						if (!told) {
+							told = true;
+							resolve({ kind: "open", stop });
+						}
+						hands.onActive?.({
+							cursor: typeof params.cursor === "string" ? params.cursor : null,
+							truncated: start.truncated,
+							heartbeatMs: granted,
+						});
+					} else if (method === "notifications/events/event") {
+						const event = oneEvent(params);
+						if (event === undefined) continue;
+						quiet();
+						hands.onEvent?.(event, start);
+					} else if (method === "notifications/events/heartbeat") {
+						quiet();
+						hands.onHeartbeat?.(typeof params.cursor === "string" ? params.cursor : null);
+					} else if (method === "notifications/events/terminated") {
+						clearTimeout(silence);
+						await reader.cancel().catch(() => undefined);
+						hands.onEnd?.({ kind: "dead", why: "the server ended the stream" });
+						return;
+					}
+				}
+			}
+		};
+		pump().catch((error: unknown) => {
+			clearTimeout(silence);
+			if (stopped) return;
+			hands.onEnd?.({ kind: "dead", why: withoutCredential(error instanceof Error ? error.message : String(error)) });
+		});
+	});
 }
 
 export async function poll(config: WatchConfig, cursor: EventCursor, signal: AbortSignal, asks: Pick<PollEventsParams, "hold" | "maxAgeMs" | "delivered" | "chat"> = {}): Promise<Answer> {
